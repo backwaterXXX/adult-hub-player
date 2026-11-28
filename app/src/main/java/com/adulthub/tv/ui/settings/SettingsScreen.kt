@@ -39,6 +39,8 @@ import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.R
 import com.adulthub.tv.data.update.AppUpdateManager
 import com.adulthub.tv.data.update.AppUpdateRepository
+import com.adulthub.tv.data.update.AppUpdateState
+import com.adulthub.tv.diagnostics.DeviceDiagnostics
 import com.adulthub.tv.diagnostics.DeviceDiagnosticsHelper
 import com.adulthub.tv.ui.components.CleartextHttpConsentDialog
 import com.adulthub.tv.ui.components.ConfirmationDialog
@@ -116,131 +118,189 @@ fun SettingsScreen(
                 isMobile = isMobile
             )
 
-            // Notification Banner
-            AnimatedVisibility(
-                modifier = Modifier.padding(horizontal = contentHorizontalPadding),
-                visible = uiState.statusMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                uiState.statusMessage?.let { msg ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SurfaceDark)
-                            .border(1.dp, NeonPink, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_status_message, msg),
-                            color = NeonPink,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp
-                        )
-                    }
-                }
-            }
+            SettingsStatusBanner(
+                statusMessage = uiState.statusMessage,
+                modifier = Modifier.padding(horizontal = contentHorizontalPadding)
+            )
 
             Spacer(modifier = Modifier.padding(horizontal = contentHorizontalPadding).height(if (isMobile) 8.dp else 20.dp))
 
-            // Settings Content List
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(if (isMobile) 8.dp else 20.dp),
-                contentPadding = PaddingValues(bottom = if (isMobile) 20.dp else 40.dp),
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = contentHorizontalPadding)
+            SettingsSectionsList(
+                uiState = uiState,
+                viewModel = viewModel,
+                isMobile = isMobile,
+                diagnostics = diagnostics,
+                updateState = updateState,
+                updateManager = updateManager,
+                updateRepository = updateRepository,
+                onExportDiagnostics = { diagnosticsExportLauncher.launch("adult-hub-diagnostics.txt") },
+                onRequestClear = { pendingClearType = it },
+                onShowLicenses = { showLicensesDialog = true },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = contentHorizontalPadding)
+            )
+        }
+
+        SettingsDialogs(
+            pendingHttpConsentUrl = uiState.pendingHttpConsentUrl,
+            showLicensesDialog = showLicensesDialog,
+            pendingClearType = pendingClearType,
+            viewModel = viewModel,
+            onDismissLicenses = { showLicensesDialog = false },
+            onDismissClear = { pendingClearType = null }
+        )
+    }
+}
+
+@Composable
+private fun SettingsStatusBanner(
+    statusMessage: String?,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        modifier = modifier,
+        visible = statusMessage != null,
+        enter = fadeIn(),
+        exit = fadeOut()
+    ) {
+        statusMessage?.let { msg ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(SurfaceDark)
+                    .border(1.dp, NeonPink, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                item(key = "section_session") {
-                    SettingsSessionCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_library") {
-                    SettingsLibraryCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_home_screen") {
-                    SettingsHomeScreenCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_cache") {
-                    SettingsCacheCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_buffer_profile") {
-                    SettingsBufferProfileCard(uiState = uiState, viewModel = viewModel, isMobile = isMobile)
-                }
-                item(key = "section_low_ram") {
-                    SettingsPerformanceCard(uiState = uiState, viewModel = viewModel, diagnostics = diagnostics)
-                }
-                item(key = "section_playback_controls") {
-                    SettingsPlaybackControlsCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_resolver") {
-                    SettingsResolverCard(uiState = uiState, viewModel = viewModel, isMobile = isMobile)
-                }
-                item(key = "section_app_updates") {
-                    SettingsUpdatesCard(
-                        updateState = updateState,
-                        updateManager = updateManager,
-                        updateRepository = updateRepository
-                    )
-                }
-                item(key = "section_history_import") {
-                    SettingsHistoryImportCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_http_consent") {
-                    SettingsHttpConsentCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_phash") {
-                    SettingsPhashCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_diagnostics") {
-                    SettingsDiagnosticsCard(
-                        onExportDiagnostics = { diagnosticsExportLauncher.launch("adult-hub-diagnostics.txt") }
-                    )
-                }
-                item(key = "section_privacy_data") {
-                    SettingsPrivacyCard(onRequestClear = { pendingClearType = it })
-                }
-                item(key = "section_content_filters") {
-                    SettingsContentFiltersCard(uiState = uiState, viewModel = viewModel)
-                }
-                item(key = "section_device_info") {
-                    SettingsDeviceInfoCard(diagnostics = diagnostics)
-                }
-                item(key = "section_about_licenses") {
-                    SettingsAboutCard(onShowLicenses = { showLicensesDialog = true })
-                }
+                Text(
+                    text = stringResource(R.string.settings_status_message, msg),
+                    color = NeonPink,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp
+                )
             }
         }
+    }
+}
 
-        uiState.pendingHttpConsentUrl?.let { url ->
-            CleartextHttpConsentDialog(
-                url = url,
-                onApprove = viewModel::confirmHttpConsent,
-                onDismiss = viewModel::dismissHttpConsent
+@Composable
+private fun SettingsSectionsList(
+    uiState: SettingsUiState,
+    viewModel: SettingsViewModel,
+    isMobile: Boolean,
+    diagnostics: DeviceDiagnostics,
+    updateState: AppUpdateState,
+    updateManager: AppUpdateManager,
+    updateRepository: AppUpdateRepository,
+    onExportDiagnostics: () -> Unit,
+    onRequestClear: (ClearDataType) -> Unit,
+    onShowLicenses: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(if (isMobile) 8.dp else 20.dp),
+        contentPadding = PaddingValues(bottom = if (isMobile) 20.dp else 40.dp),
+        modifier = modifier
+    ) {
+        item(key = "section_session") {
+            SettingsSessionCard(uiState = uiState, viewModel = viewModel)
+        }
+        item(key = "section_library") {
+            SettingsLibraryCard(uiState = uiState, viewModel = viewModel)
+        }
+        item(key = "section_home_screen") {
+            SettingsHomeScreenCard(uiState = uiState, viewModel = viewModel)
+        }
+        item(key = "section_cache") {
+            SettingsCacheCard(uiState = uiState, viewModel = viewModel)
+        }
+        item(key = "section_buffer_profile") {
+            SettingsBufferProfileCard(uiState = uiState, viewModel = viewModel, isMobile = isMobile)
+        }
+        item(key = "section_low_ram") {
+            SettingsPerformanceCard(uiState = uiState, viewModel = viewModel, diagnostics = diagnostics)
+        }
+        item(key = "section_playback_controls") {
+            SettingsPlaybackControlsCard(uiState = uiState, viewModel = viewModel)
+        }
+        item(key = "section_resolver") {
+            SettingsResolverCard(uiState = uiState, viewModel = viewModel, isMobile = isMobile)
+        }
+        item(key = "section_app_updates") {
+            SettingsUpdatesCard(
+                updateState = updateState,
+                updateManager = updateManager,
+                updateRepository = updateRepository
             )
         }
-
-        if (showLicensesDialog) {
-            LicensesDialog(onDismiss = { showLicensesDialog = false })
+        item(key = "section_history_import") {
+            SettingsHistoryImportCard(uiState = uiState, viewModel = viewModel)
         }
-
-        pendingClearType?.let { clearType ->
-            val title = stringResource(R.string.dialog_confirm_clear_title, stringResource(clearType.titleRes))
-            val message = stringResource(R.string.dialog_confirm_clear_message)
-            ConfirmationDialog(
-                title = title,
-                message = message,
-                confirmText = stringResource(R.string.action_confirm_clear),
-                cancelText = stringResource(R.string.action_cancel),
-                onConfirm = {
-                    when (clearType) {
-                        ClearDataType.WATCH_HISTORY -> viewModel.clearWatchHistory()
-                        ClearDataType.SEARCH_HISTORY -> viewModel.clearSearchHistory()
-                        ClearDataType.RESUME_PROGRESS -> viewModel.clearResumeProgress()
-                    }
-                    pendingClearType = null
-                },
-                onDismiss = { pendingClearType = null }
-            )
+        item(key = "section_http_consent") {
+            SettingsHttpConsentCard(uiState = uiState, viewModel = viewModel)
         }
+        item(key = "section_phash") {
+            SettingsPhashCard(uiState = uiState, viewModel = viewModel)
+        }
+        item(key = "section_diagnostics") {
+            SettingsDiagnosticsCard(onExportDiagnostics = onExportDiagnostics)
+        }
+        item(key = "section_privacy_data") {
+            SettingsPrivacyCard(onRequestClear = onRequestClear)
+        }
+        item(key = "section_content_filters") {
+            SettingsContentFiltersCard(uiState = uiState, viewModel = viewModel)
+        }
+        item(key = "section_device_info") {
+            SettingsDeviceInfoCard(diagnostics = diagnostics)
+        }
+        item(key = "section_about_licenses") {
+            SettingsAboutCard(onShowLicenses = onShowLicenses)
+        }
+    }
+}
+
+@Composable
+private fun SettingsDialogs(
+    pendingHttpConsentUrl: String?,
+    showLicensesDialog: Boolean,
+    pendingClearType: ClearDataType?,
+    viewModel: SettingsViewModel,
+    onDismissLicenses: () -> Unit,
+    onDismissClear: () -> Unit
+) {
+    pendingHttpConsentUrl?.let { url ->
+        CleartextHttpConsentDialog(
+            url = url,
+            onApprove = viewModel::confirmHttpConsent,
+            onDismiss = viewModel::dismissHttpConsent
+        )
+    }
+
+    if (showLicensesDialog) {
+        LicensesDialog(onDismiss = onDismissLicenses)
+    }
+
+    pendingClearType?.let { clearType ->
+        val title = stringResource(R.string.dialog_confirm_clear_title, stringResource(clearType.titleRes))
+        val message = stringResource(R.string.dialog_confirm_clear_message)
+        ConfirmationDialog(
+            title = title,
+            message = message,
+            confirmText = stringResource(R.string.action_confirm_clear),
+            cancelText = stringResource(R.string.action_cancel),
+            onConfirm = {
+                when (clearType) {
+                    ClearDataType.WATCH_HISTORY -> viewModel.clearWatchHistory()
+                    ClearDataType.SEARCH_HISTORY -> viewModel.clearSearchHistory()
+                    ClearDataType.RESUME_PROGRESS -> viewModel.clearResumeProgress()
+                }
+                onDismissClear()
+            },
+            onDismiss = onDismissClear
+        )
     }
 }

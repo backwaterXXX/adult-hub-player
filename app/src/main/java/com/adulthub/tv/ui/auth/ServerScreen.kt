@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.adulthub.tv.R
+import com.adulthub.tv.data.model.DiscoveredServer
 import com.adulthub.tv.ui.components.CleartextHttpConsentDialog
 import com.adulthub.tv.ui.components.ErrorMessage
 import com.adulthub.tv.ui.components.LoadingIndicator
@@ -57,124 +58,18 @@ fun ServerScreen(
         if (state.isConnecting) {
             LoadingIndicator(message = stringResource(R.string.server_connecting))
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth(0.65f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                item {
-                    Text(
-                        text = stringResource(R.string.server_title),
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = NeonPink
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.server_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(28.dp))
-                }
-
-                item {
-                    TvTextField(
-                        value = state.serverUrl,
-                        onValueChange = viewModel::onServerUrlChanged,
-                        label = stringResource(R.string.server_url_label),
-                        hint = stringResource(R.string.server_url_hint),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                localNetwork.ensureGranted(state.serverUrl) { viewModel.connectServer() }
-                            }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
-                }
-
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        TvPrimaryButton(
-                            onClick = {
-                                localNetwork.ensureGranted(state.serverUrl) { viewModel.connectServer() }
-                            },
-                            modifier = Modifier.width(200.dp)
-                        ) {
-                            Text(text = stringResource(R.string.action_connect))
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(24.dp))
-                }
-
-                if (state.errorMessage != null) {
-                    item {
-                        ErrorMessage(
-                            message = state.errorMessage ?: "",
-                            onRetry = {
-                                if (state.sessionRestoreFailed) {
-                                    viewModel.retrySavedSession()
-                                } else {
-                                    localNetwork.ensureGranted(state.serverUrl) { viewModel.connectServer() }
-                                }
-                            }
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
+            ServerConnectionForm(
+                state = state,
+                onServerUrlChanged = viewModel::onServerUrlChanged,
+                onConnect = { url -> localNetwork.ensureGranted(url) { viewModel.connectServer(url) } },
+                onRetry = {
+                    if (state.sessionRestoreFailed) {
+                        viewModel.retrySavedSession()
+                    } else {
+                        localNetwork.ensureGranted(state.serverUrl) { viewModel.connectServer() }
                     }
                 }
-
-                if (state.discoveredServers.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = stringResource(R.string.server_discovered_header),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextSecondary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp)
-                        )
-                    }
-
-                    items(state.discoveredServers, key = { it.url }) { server ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = server.name.ifEmpty { stringResource(R.string.server_default_name) },
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = server.url,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextSecondary
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(16.dp))
-                            TvSecondaryButton(
-                                onClick = {
-                                    localNetwork.ensureGranted(server.url) { viewModel.connectServer(server.url) }
-                                }
-                            ) {
-                                Text(text = stringResource(R.string.action_connect))
-                            }
-                        }
-                    }
-                }
-            }
+            )
         }
 
         state.pendingHttpConsentUrl?.let { url ->
@@ -183,6 +78,127 @@ fun ServerScreen(
                 onApprove = viewModel::confirmHttpConsent,
                 onDismiss = viewModel::dismissHttpConsent
             )
+        }
+    }
+}
+
+@Composable
+private fun ServerConnectionForm(
+    state: ServerUiState,
+    onServerUrlChanged: (String) -> Unit,
+    onConnect: (String) -> Unit,
+    onRetry: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth(0.65f),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        item {
+            Text(
+                text = stringResource(R.string.server_title),
+                style = MaterialTheme.typography.headlineLarge,
+                color = NeonPink
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.server_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+            Spacer(modifier = Modifier.height(28.dp))
+        }
+
+        item {
+            TvTextField(
+                value = state.serverUrl,
+                onValueChange = onServerUrlChanged,
+                label = stringResource(R.string.server_url_label),
+                hint = stringResource(R.string.server_url_hint),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { onConnect(state.serverUrl) }),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                TvPrimaryButton(
+                    onClick = { onConnect(state.serverUrl) },
+                    modifier = Modifier.width(200.dp)
+                ) {
+                    Text(text = stringResource(R.string.action_connect))
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+
+        if (state.errorMessage != null) {
+            item {
+                ErrorMessage(
+                    message = state.errorMessage,
+                    onRetry = onRetry
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+
+        if (state.discoveredServers.isNotEmpty()) {
+            item {
+                Text(
+                    text = stringResource(R.string.server_discovered_header),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                )
+            }
+
+            items(state.discoveredServers, key = { it.url }) { server ->
+                DiscoveredServerRow(
+                    server = server,
+                    onConnect = { onConnect(server.url) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoveredServerRow(
+    server: DiscoveredServer,
+    onConnect: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = server.name.ifEmpty { stringResource(R.string.server_default_name) },
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = server.url,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        TvSecondaryButton(onClick = onConnect) {
+            Text(text = stringResource(R.string.action_connect))
         }
     }
 }

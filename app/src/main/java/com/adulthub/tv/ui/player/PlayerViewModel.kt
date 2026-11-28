@@ -145,34 +145,14 @@ class PlayerViewModel(
             Log.i(PERF_TAG, "item_lookup_ms=${SystemClock.elapsedRealtime() - itemLookupStartedAt}")
             if (playbackRequestId != playbackRequestCounter) return@launch
             var item = itemResult.getOrNull()
-
             if (item == null) {
-                val cachedVideo = channelRepository?.getVideo(itemId)
-                if (cachedVideo != null) {
-                    item = TvItem(
-                        id = cachedVideo.id,
-                        title = cachedVideo.title.ifBlank { context.getString(R.string.player_channel_video) },
-                        overview = cachedVideo.description,
-                        runtimeTicks = (cachedVideo.duration * 10_000_000).toLong(),
-                        genres = cachedVideo.categories,
-                        providerVideoId = cachedVideo.providerVideoId.ifBlank {
-                            cachedVideo.id.removePrefix("telegram:")
-                        },
-                        fileSizeBytes = cachedVideo.fileSizeBytes
-                    )
-                } else if (itemId.contains(":") || itemId.startsWith("-100")) {
-                    val provRef = if (itemId.startsWith("telegram:")) itemId.removePrefix("telegram:") else itemId
-                    item = TvItem(
-                        id = itemId,
-                        title = context.getString(R.string.player_channel_video),
-                        providerVideoId = provRef
-                    )
-                }
+                item = resolveCachedOrFallbackItem(context, itemId, channelRepository)
             }
 
             if (item == null) {
                 _uiState.value = PlayerUiState.Error(
-                    itemResult.exceptionOrNull()?.userFacingMessage(context, R.string.player_error_load_details) ?: context.getString(R.string.player_error_load_details)
+                    itemResult.exceptionOrNull()?.userFacingMessage(context, R.string.player_error_load_details)
+                        ?: context.getString(R.string.player_error_load_details)
                 )
                 return@launch
             }
@@ -185,51 +165,23 @@ class PlayerViewModel(
             val playbackInfo = playbackResult.getOrNull()
             if (playbackInfo == null) {
                 _uiState.value = PlayerUiState.Error(
-                    playbackResult.exceptionOrNull()?.userFacingMessage(context, R.string.player_error_resolve_stream) ?: context.getString(R.string.player_error_resolve_stream)
+                    playbackResult.exceptionOrNull()?.userFacingMessage(context, R.string.player_error_resolve_stream)
+                        ?: context.getString(R.string.player_error_resolve_stream)
                 )
                 return@launch
             }
 
-            // Check resume position (Telegram or Adult Hub)
-            val provVideoId = item.providerVideoId
-            val isTelegram = !provVideoId.isNullOrBlank() && (item.id.contains(":") || item.id.startsWith("telegram:") || item.id.startsWith("-100"))
-
-            val durationMs = item.runtimeTicks
-                ?.div(10_000L)
-                ?.takeIf { it > 0L }
-                ?: ((item.runtimeMinutes ?: 0) * 60_000L)
-
-            val saved = telegramProgressStore?.getProgress(provVideoId ?: item.id)
-            val isPlayed = item.isPlayed || (saved != null && saved.isPlayed)
-
-            val resumeMs = if (isPlayed) {
-                0L
-            } else if (isTelegram) {
-                if (saved != null && !saved.isPlayed) saved.positionMs else 0L
-            } else {
-                item.playbackPositionTicks / 10_000L
-            }
+            val resumePlan = computeResumePlan(item, resume, telegramProgressStore)
             if (playbackRequestId != playbackRequestCounter) return@launch
-
-            // Resume only meaningful progress and avoid jumping to the end credits.
-            val shouldPromptResume = resumeMs > 15_000L && (durationMs <= 0L || resumeMs < durationMs - 30_000L)
-
-            val pendingResumePositionMs = if (isTelegram && resume == null && shouldPromptResume) resumeMs else null
-            val actualStartPositionMs = when {
-                resume == true && shouldPromptResume -> resumeMs
-                resume == false -> 0L
-                !isTelegram && shouldPromptResume -> resumeMs
-                else -> 0L
-            }
 
             Log.i(PERF_TAG, "player_ui_ready_ms=${SystemClock.elapsedRealtime() - loadStartedAt}")
             val readyState = PlayerUiState.Ready(
                 item = item,
                 playbackInfo = playbackInfo,
-                startPositionMs = actualStartPositionMs,
+                startPositionMs = resumePlan.startPositionMs,
                 playbackRequestId = playbackRequestId,
                 resolverLatencyMs = resolverLatencyMs,
-                pendingResumePositionMs = pendingResumePositionMs
+                pendingResumePositionMs = resumePlan.pendingResumePositionMs
             )
 
             _uiState.value = readyState
@@ -336,55 +288,14 @@ class PlayerViewModel(
         currentItem: TvItem?,
         libraryId: String?,
         currentId: String?
-    ): TvItem? {
-        val byGenre = currentItem?.genres?.firstOrNull()?.let { genre ->
-            libraryRepository.getRandomItemFiltered(
-                parentId = libraryId,
-                excludeItemId = currentId,
-                genres = listOf(genre)
-            ).getOrNull()
-        }
-        if (byGenre != null) return byGenre
-
-        val performerId = currentItem?.people?.firstOrNull()?.id
-            ?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
-        if (performerId != null) {
-            val byPerformer = libraryRepository.getRandomItemFiltered(
-                parentId = libraryId,
-                excludeItemId = currentId,
-                personIds = listOf(performerId)
-            ).getOrNull()
-            if (byPerformer != null) return byPerformer
-        }
-
-        val byStudio = currentItem?.studios?.firstOrNull()?.let { studio ->
-            libraryRepository.getRandomItemFiltered(
-                parentId = libraryId,
-                excludeItemId = currentId,
-                studios = listOf(studio)
-            ).getOrNull()
-        }
-        if (byStudio != null) return byStudio
-
-        val fallback = libraryRepository.getRandomItem(
-            parentId = libraryId,
-            excludeItemId = currentId
-        ).getOrNull()
-        if (fallback != null) return fallback
-
-        val cached = channelRepository?.getRandomCachedVideo(excludeId = currentId) ?: return null
-        return TvItem(
-            id = cached.id,
-            title = cached.title.ifBlank { context.getString(R.string.player_channel_video) },
-            overview = cached.description,
-            runtimeTicks = (cached.duration * 10_000_000).toLong(),
-            genres = cached.categories,
-            providerVideoId = cached.providerVideoId.ifBlank {
-                cached.id.removePrefix("telegram:")
-            },
-            fileSizeBytes = cached.fileSizeBytes
-        )
-    }
+    ): TvItem? = resolveNextRandomItem(
+        context = context,
+        libraryRepository = libraryRepository,
+        channelRepository = channelRepository,
+        currentItem = currentItem,
+        libraryId = libraryId,
+        currentId = currentId
+    )
 
     /**
      * Creates the reporting session of the current playback.
@@ -709,32 +620,13 @@ class PlayerViewModel(
      * finished playback does not land in the account that signed in meanwhile.
      */
     private suspend fun persistTelegramProgress(item: TvItem, positionMs: Long, isEnded: Boolean) {
-        val provVideoId = item.providerVideoId ?: item.id.takeIf { it.startsWith("telegram:") || it.contains(":") || it.startsWith("-100") } ?: return
-
-        val accountKey = playbackOwner?.accountKey
-        val durationMs = item.runtimeTicks?.div(10_000L) ?: 0L
-        val isAlreadyPlayed = item.isPlayed
-        if (isEnded || (durationMs > 0L && positionMs >= durationMs * 0.90f)) {
-            telegramProgressStore?.markPlayed(
-                providerVideoId = provVideoId,
-                isPlayed = true,
-                title = item.title,
-                thumbnailUrl = item.posterUrl,
-                channelId = item.channelId,
-                accountKey = accountKey
-            )
-        } else if (positionMs > 15_000L) {
-            telegramProgressStore?.saveProgress(
-                providerVideoId = provVideoId,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                title = item.title,
-                thumbnailUrl = item.posterUrl,
-                channelId = item.channelId,
-                isPlayed = isAlreadyPlayed,
-                accountKey = accountKey
-            )
-        }
+        persistPlaybackProgress(
+            item = item,
+            positionMs = positionMs,
+            isEnded = isEnded,
+            accountKey = playbackOwner?.accountKey,
+            telegramProgressStore = telegramProgressStore
+        )
     }
 
     /**

@@ -1,0 +1,373 @@
+package com.adulthub.tv.player
+
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import androidx.annotation.OptIn
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import com.adulthub.tv.R
+import com.adulthub.tv.data.model.PlaybackInfo
+import com.adulthub.tv.data.resolver.VideoVariant
+import com.adulthub.tv.data.resolver.formatBitrate
+import com.adulthub.tv.data.resolver.formatQualityDescriptor
+import com.adulthub.tv.diagnostics.AppLog as Log
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+private const val DIAG_TAG = "PlayerManager"
+private const val MIN_TRUSTWORTHY_FILE_SIZE_BYTES = 1024L * 1024L
+private const val SEEK_BUFFER_CORRELATION_WINDOW_MS = 3_000L
+
+data class PlaybackTechnicalInfo(
+    val playMethod: String,
+    val resolution: String,
+    val frameRate: String,
+    val videoCodec: String,
+    val videoBitrate: String,
+    val audioCodec: String,
+    val audioChannels: String,
+    val audioSampleRate: String,
+    val container: String,
+    val bufferHealthMs: Long,
+    val streamUrl: String,
+    val fileSize: String,
+    val retryCount: Int = 0,
+    val resolverLatencyMs: Long? = null,
+    val decoderMode: String = "Hardware (HW)",
+    val droppedFrames: Int = 0,
+    val firstFrameMs: Long? = null,
+    val rebufferCount: Int = 0,
+    val rebufferDurationMs: Long = 0L,
+    val lastSeekBufferDurationMs: Long? = null,
+    val qualityLabel: String = "Unknown",
+    val downloadRate: String = "Unknown"
+)
+
+internal class PlaybackMetricsTracker {
+    var preparingStartedAt: Long? = null
+    var readyLoggedForCurrentMedia = false
+    var videoDecoderName: String? = null
+    var audioDecoderName: String? = null
+    var totalDroppedFrames = 0
+    var firstFrameMs: Long? = null
+    var hasRenderedFirstFrame = false
+    private var bufferingStartedAtMs: Long? = null
+    private var rebufferCount = 0
+    private var totalRebufferDurationMs = 0L
+    private var pendingSeekAtMs: Long? = null
+    private var seekBufferingStartedAtMs: Long? = null
+    private var lastSeekBufferDurationMs: Long? = null
+
+    @Volatile var streamFileSizeBytes: Long? = null
+
+    @Volatile var streamContentType: String? = null
+
+    // Written from the ExoPlayer loader thread and read on the main thread, so a plain
+    // volatile += would lose increments between the read and the write-back.
+    val totalBytesTransferred = AtomicLong()
+    private var downloadRateSampleBytes = 0L
+    private var downloadRateSampleAtMs = 0L
+    private var lastDownloadRateBps: Long? = null
+
+    fun resetForAttempt() {
+        streamFileSizeBytes = null
+        streamContentType = null
+        videoDecoderName = null
+        audioDecoderName = null
+        // Playback statistics always describe the current attempt. Automatic retries therefore
+        // restart the counters as well, otherwise several attempts are reported as one session
+        // and the buffering of a retry is counted as a rebuffer of the previous attempt.
+        totalDroppedFrames = 0
+        firstFrameMs = null
+        hasRenderedFirstFrame = false
+        bufferingStartedAtMs = null
+        rebufferCount = 0
+        totalRebufferDurationMs = 0L
+        pendingSeekAtMs = null
+        seekBufferingStartedAtMs = null
+        lastSeekBufferDurationMs = null
+        totalBytesTransferred.set(0L)
+        downloadRateSampleBytes = 0L
+        downloadRateSampleAtMs = 0L
+        lastDownloadRateBps = null
+        preparingStartedAt = SystemClock.elapsedRealtime()
+        readyLoggedForCurrentMedia = false
+    }
+
+    fun onBuffering() {
+        val now = SystemClock.elapsedRealtime()
+        if (hasRenderedFirstFrame && bufferingStartedAtMs == null) {
+            bufferingStartedAtMs = now
+            rebufferCount++
+        }
+        val seekAt = pendingSeekAtMs
+        if (seekAt != null && now - seekAt <= SEEK_BUFFER_CORRELATION_WINDOW_MS) {
+            seekBufferingStartedAtMs = now
+            pendingSeekAtMs = null
+        } else if (seekAt != null) {
+            pendingSeekAtMs = null
+        }
+    }
+
+    fun onSeekDiscontinuity() {
+        if (hasRenderedFirstFrame) {
+            pendingSeekAtMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    fun onRenderedFirstFrame() {
+        val now = SystemClock.elapsedRealtime()
+        preparingStartedAt?.let { startedAt ->
+            if (firstFrameMs == null) firstFrameMs = now - startedAt
+            Log.i(DIAG_TAG, "first_frame_ms=$firstFrameMs")
+        }
+        hasRenderedFirstFrame = true
+        preparingStartedAt = null
+    }
+
+    fun onReadyLogged() {
+        if (!readyLoggedForCurrentMedia) {
+            readyLoggedForCurrentMedia = true
+            preparingStartedAt?.let { startedAt ->
+                Log.i(DIAG_TAG, "media_ready_ms=${SystemClock.elapsedRealtime() - startedAt}")
+            }
+        }
+    }
+
+    fun finishBufferingMeasurement() {
+        val now = SystemClock.elapsedRealtime()
+        bufferingStartedAtMs?.let { startedAt ->
+            val durationMs = (now - startedAt).coerceAtLeast(0L)
+            totalRebufferDurationMs += durationMs
+            Log.i(DIAG_TAG, "rebuffer_event_ms=$durationMs total_rebuffers=$rebufferCount")
+            bufferingStartedAtMs = null
+        }
+        seekBufferingStartedAtMs?.let { startedAt ->
+            lastSeekBufferDurationMs = (now - startedAt).coerceAtLeast(0L)
+            Log.i(DIAG_TAG, "seek_buffer_ms=$lastSeekBufferDurationMs")
+            seekBufferingStartedAtMs = null
+        }
+    }
+
+    /**
+     * Measures the download speed between two HUD refreshes.
+     *
+     * Only bytes that actually arrived are counted. Before the first usable sample the
+     * rate stays unknown, and a sample without transferred bytes keeps the last known
+     * value instead of claiming a speed that was not measured.
+     */
+    private fun sampleDownloadRateBps(): Long? {
+        val now = SystemClock.elapsedRealtime()
+        val bytes = totalBytesTransferred.get()
+        if (downloadRateSampleAtMs == 0L) {
+            downloadRateSampleAtMs = now
+            downloadRateSampleBytes = bytes
+            return null
+        }
+        val elapsedMs = now - downloadRateSampleAtMs
+        if (elapsedMs < 500L) return lastDownloadRateBps
+        val deltaBytes = bytes - downloadRateSampleBytes
+        downloadRateSampleAtMs = now
+        downloadRateSampleBytes = bytes
+        if (deltaBytes > 0L) {
+            lastDownloadRateBps = deltaBytes * 8_000L / elapsedMs
+        }
+        return lastDownloadRateBps
+    }
+
+    @OptIn(UnstableApi::class)
+    fun buildTechnicalInfo(
+        exoPlayer: ExoPlayer,
+        playbackInfo: PlaybackInfo,
+        resolverLatencyMs: Long?,
+        variant: VideoVariant?,
+        totalRetryCount: Int
+    ): PlaybackTechnicalInfo {
+        val videoFormat = exoPlayer.videoFormat
+        val audioFormat = exoPlayer.audioFormat
+
+        val decoderLabel = decoderMode(videoDecoderName, audioDecoderName)
+        val playMethodLabel = playMethod(playbackInfo.streamUrl)
+
+        val res = if (videoFormat != null && videoFormat.width > 0 && videoFormat.height > 0) {
+            "${videoFormat.width}x${videoFormat.height}"
+        } else {
+            "Unknown"
+        }
+
+        val fps = if (videoFormat != null && videoFormat.frameRate > 0) {
+            String.format(Locale.US, "%.1f fps", videoFormat.frameRate)
+        } else {
+            "Unknown"
+        }
+
+        val vCodec = formatVideoCodec(videoFormat?.sampleMimeType, videoFormat?.codecs)
+
+        val fileSizeForBitrate = streamFileSizeBytes ?: playbackInfo.fileSizeBytes
+        val durationMs = exoPlayer.duration.takeIf { it > 0L } ?: playbackInfo.durationMs ?: 0L
+        val estimatedBitrate = fileSizeForBitrate?.takeIf { it > 0L && durationMs > 0L }
+            ?.let { (it * 8_000L / durationMs).coerceAtLeast(1L).toInt() }
+        // Bitrate hierarchy: what the decoder reports, then what the server knows about
+        // the variant, then what the file size implies. None of them is ever guessed as 0.
+        val contentBitrate = videoFormat?.bitrate?.takeIf { it > 0 }?.toLong()
+            ?: variant?.bitrate
+            ?: variant?.estimatedAverageBitrate
+            ?: estimatedBitrate?.toLong()
+        val vBitrate = contentBitrate?.let {
+            val text = if (it >= 1_000_000L) {
+                String.format(Locale.US, "%.1f Mbps", it / 1_000_000.0)
+            } else {
+                "${it / 1000} kbps"
+            }
+            if (videoFormat?.bitrate?.let { value -> value > 0 } == true) text else "~$text"
+        } ?: "Unknown"
+
+        val aCodec = formatAudioCodec(audioFormat?.sampleMimeType)
+
+        val channels = when (audioFormat?.channelCount) {
+            1 -> "Mono (1.0)"
+            2 -> "Stereo (2.0)"
+            6 -> "5.1 Surround"
+            8 -> "7.1 Surround"
+            else -> if (audioFormat?.channelCount != null && audioFormat.channelCount > 0) "${audioFormat.channelCount} ch" else "Unknown"
+        }
+
+        val sampleRate = if (audioFormat != null && audioFormat.sampleRate > 0) {
+            "${audioFormat.sampleRate} Hz"
+        } else {
+            "Unknown"
+        }
+
+        val path = runCatching { Uri.parse(playbackInfo.streamUrl).path.orEmpty() }.getOrDefault("")
+        val container = listOfNotNull(playbackInfo.container, streamContentType, path.substringAfterLast('.', ""))
+            .firstNotNullOfOrNull(::containerLabel) ?: "Unknown"
+
+        val bufferHealth = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+
+        return PlaybackTechnicalInfo(
+            playMethod = playMethodLabel,
+            resolution = res,
+            frameRate = fps,
+            videoCodec = vCodec,
+            videoBitrate = vBitrate,
+            audioCodec = aCodec,
+            audioChannels = channels,
+            audioSampleRate = sampleRate,
+            container = container,
+            bufferHealthMs = bufferHealth,
+            streamUrl = playbackInfo.streamUrl,
+            fileSize = formatFileSize(
+                streamFileSizeBytes ?: playbackInfo.fileSizeBytes?.takeIf { it >= MIN_TRUSTWORTHY_FILE_SIZE_BYTES }
+            ),
+            retryCount = totalRetryCount,
+            resolverLatencyMs = resolverLatencyMs,
+            decoderMode = decoderLabel,
+            droppedFrames = totalDroppedFrames,
+            firstFrameMs = firstFrameMs,
+            rebufferCount = rebufferCount,
+            rebufferDurationMs = totalRebufferDurationMs +
+                (bufferingStartedAtMs?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) } ?: 0L),
+            lastSeekBufferDurationMs = lastSeekBufferDurationMs,
+            qualityLabel = variant?.let(::formatQualityDescriptor) ?: "Unknown",
+            downloadRate = formatBitrate(sampleDownloadRateBps()) ?: "Unknown"
+        )
+    }
+}
+
+internal fun formatPlaybackErrorMessage(context: Context, error: PlaybackException): String {
+    val friendlyMessage = when (error.errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+            context.getString(R.string.player_error_network)
+
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            context.getString(R.string.player_error_server)
+
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ->
+            context.getString(R.string.player_error_decoder)
+
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
+            context.getString(R.string.player_error_audio_output)
+
+        else -> context.getString(R.string.player_error_unknown)
+    }
+    val failureStage = when {
+        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            context.getString(R.string.player_stage_server_response)
+
+        error.errorCodeName.startsWith("ERROR_CODE_IO_") -> context.getString(R.string.player_stage_network)
+
+        error.errorCodeName.startsWith("ERROR_CODE_PARSING_") -> context.getString(R.string.player_stage_media_format)
+
+        error.errorCodeName.contains("DECOD", ignoreCase = true) -> context.getString(R.string.player_stage_video_decoder)
+
+        error.errorCodeName.startsWith("ERROR_CODE_AUDIO_TRACK_") -> context.getString(R.string.player_stage_audio_output)
+
+        else -> context.getString(R.string.player_stage_playback)
+    }
+    return context.getString(
+        R.string.player_error_diagnostic,
+        friendlyMessage,
+        failureStage,
+        error.errorCodeName
+    )
+}
+
+private fun formatVideoCodec(sampleMimeType: String?, codecs: String?): String = when {
+    sampleMimeType?.contains("avc", ignoreCase = true) == true ||
+        codecs?.contains("avc", ignoreCase = true) == true -> "H.264 (AVC)"
+
+    sampleMimeType?.contains("hevc", ignoreCase = true) == true ||
+        codecs?.contains("hevc", ignoreCase = true) == true -> "H.265 (HEVC)"
+
+    sampleMimeType?.contains("vp9", ignoreCase = true) == true -> "VP9"
+
+    sampleMimeType?.contains("av01", ignoreCase = true) == true -> "AV1"
+
+    !sampleMimeType.isNullOrBlank() -> sampleMimeType
+
+    else -> "Unknown"
+}
+
+private fun formatAudioCodec(sampleMimeType: String?): String = when {
+    sampleMimeType?.contains("mp4a", ignoreCase = true) == true ||
+        sampleMimeType?.contains("aac", ignoreCase = true) == true -> "AAC"
+
+    sampleMimeType?.contains("ac3", ignoreCase = true) == true -> "AC-3"
+
+    sampleMimeType?.contains("eac3", ignoreCase = true) == true -> "E-AC-3"
+
+    sampleMimeType?.contains("opus", ignoreCase = true) == true -> "Opus"
+
+    !sampleMimeType.isNullOrBlank() -> sampleMimeType
+
+    else -> "Unknown"
+}
+
+private fun formatFileSize(bytes: Long?): String {
+    if (bytes == null || bytes <= 0L) return "Unknown"
+    if (bytes < MIN_TRUSTWORTHY_FILE_SIZE_BYTES) return "Unknown"
+
+    val megabytes = bytes / (1024.0 * 1024.0)
+    return if (megabytes >= 1024.0) {
+        String.format(Locale.US, "%.1f GB", megabytes / 1024.0)
+    } else {
+        String.format(Locale.US, "%.1f MB", megabytes)
+    }
+}
+
+private fun containerLabel(value: String): String? = when (value.substringBefore(';').trim().lowercase()) {
+    "mkv", "matroska", "video/x-matroska" -> "MKV"
+    "mp4", "m4v", "video/mp4", "application/mp4" -> "MP4"
+    "webm", "video/webm" -> "WebM"
+    "mov", "video/quicktime" -> "MOV"
+    "m3u8", "hls", "application/vnd.apple.mpegurl", "application/x-mpegurl" -> "HLS"
+    "avi", "video/x-msvideo" -> "AVI"
+    "mpeg", "mpg", "video/mpeg" -> "MPEG"
+    else -> null
+}

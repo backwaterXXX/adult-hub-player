@@ -1,13 +1,10 @@
 package com.adulthub.tv.ui.settings
 
 import android.app.Application
-import android.content.ClipData
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import coil.Coil
 import com.adulthub.tv.R
 import com.adulthub.tv.data.local.BufferProfile
 import com.adulthub.tv.data.local.ResolverUrlSource
@@ -16,7 +13,6 @@ import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.TelegramProgressStore
 import com.adulthub.tv.data.local.UserScopedDataMigration
 import com.adulthub.tv.data.local.WatchHistoryStore
-import com.adulthub.tv.data.model.AuthState
 import com.adulthub.tv.data.model.TvCategory
 import com.adulthub.tv.data.network.ServiceUrlPolicy
 import com.adulthub.tv.data.network.ServiceUrlValidation
@@ -119,86 +115,46 @@ class SettingsViewModel(
         }
     }
 
-    /** The account block of the settings snapshot, so the update reads named fields. */
-    private data class AuthSnapshot(
-        val serverUrl: String,
-        val serverName: String,
-        val username: String,
-        val userId: String
-    )
-
     private suspend fun loadSettingsSnapshot() {
-        val authState = authRepository.authState.firstOrNull()
-        val auth = when (authState) {
-            is AuthState.Authenticated -> AuthSnapshot(
-                serverUrl = authState.serverUrl,
-                serverName = authState.serverName.ifEmpty { context.getString(R.string.settings_server_name_default) },
-                username = authState.username,
-                userId = authState.userId
-            )
-
-            else -> AuthSnapshot(serverUrl = "", serverName = "", username = "", userId = "")
-        }
-
-        val libraryId = settingsDataStore.selectedLibraryId.firstOrNull().orEmpty()
-        val libraryName = settingsDataStore.selectedLibraryName.firstOrNull().orEmpty()
-        val resolverUrl = settingsDataStore.resolverBaseUrl.firstOrNull() ?: SettingsDataStore.DEFAULT_RESOLVER_URL
-        val resolverUrlSource = settingsDataStore.resolverBaseUrlSource.firstOrNull() ?: ResolverUrlSource.DEFAULT
-        val approvedHttpOrigins = settingsDataStore.approvedCleartextOrigins.firstOrNull().orEmpty()
-        val cacheLimit = settingsDataStore.cacheLimitMb.firstOrNull() ?: SettingsDataStore.DEFAULT_CACHE_LIMIT_MB
-        val phashOnPlayback = settingsDataStore.phashOnPlayback.firstOrNull() ?: false
-        val bufferProfile = settingsDataStore.bufferProfile.firstOrNull() ?: BufferProfile.STANDARD
-        val lowRamMode = settingsDataStore.lowRamMode.firstOrNull() ?: false
-        val seekStepSec = settingsDataStore.seekStepSec.firstOrNull() ?: SettingsDataStore.DEFAULT_SEEK_STEP_SEC
-        val savedHomeCategoryIds = settingsDataStore.selectedHomeCategoryIds.firstOrNull()
-        val hiddenChannels = settingsDataStore.hiddenChannelIds.firstOrNull().orEmpty()
-        val excluded = settingsDataStore.excludedTags.firstOrNull().orEmpty()
-        val pendingImport = runCatching { userScopedDataMigration?.hasPendingImport() }.getOrNull() ?: false
-
-        val librariesResult = libraryRepository.getLibraries()
-        val libraries = librariesResult.getOrDefault(emptyList())
-        val genresResult = libraryRepository.getGenres(limit = 200)
-        val homeCategories = genresResult.getOrDefault(emptyList())
-        val selectedHomeCategoryIds = savedHomeCategoryIds
-            ?: homeCategories.take(2).map { it.id }.toSet()
-
-        // An id alone tells the viewer nothing about the channel they hid, but the titles
-        // live behind the resolver, so they are only requested when there is a list to label.
-        val hiddenChannelNames = if (hiddenChannels.isEmpty()) {
-            emptyMap()
-        } else {
-            channelRepository?.getCategories()?.getOrDefault(emptyList())
-                ?.associate { channel -> channel.id to channel.title }
-                ?: emptyMap()
-        }
-
+        val updated = loadSettingsSnapshotInto(
+            current = _uiState.value,
+            context = context,
+            authRepository = authRepository,
+            libraryRepository = libraryRepository,
+            settingsDataStore = settingsDataStore,
+            channelRepository = channelRepository,
+            userScopedDataMigration = userScopedDataMigration
+        )
         _uiState.update {
-            it.copy(
-                serverUrl = auth.serverUrl,
-                serverName = auth.serverName,
-                username = auth.username,
-                userId = auth.userId,
-                selectedLibraryId = libraryId,
-                selectedLibraryName = libraryName.ifEmpty { context.getString(R.string.settings_no_library_selected) },
-                resolverBaseUrl = resolverUrl,
-                resolverBaseUrlSource = resolverUrlSource,
-                resolverUrlDraft = resolverUrl,
-                approvedCleartextOrigins = approvedHttpOrigins,
-                cacheLimitMb = cacheLimit,
-                phashOnPlayback = phashOnPlayback,
-                bufferProfile = bufferProfile,
-                lowRamMode = lowRamMode,
-                seekStepSec = seekStepSec,
-                availableHomeCategories = homeCategories,
-                selectedHomeCategoryIds = selectedHomeCategoryIds,
-                hiddenChannelIds = hiddenChannels,
-                hiddenChannelNames = hiddenChannelNames,
-                excludedTags = excluded,
-                availableLibraries = libraries,
-                hasPendingHistoryImport = pendingImport
-            )
+            loadSettingsSnapshotCopy(it, updated)
         }
     }
+
+    private fun loadSettingsSnapshotCopy(target: SettingsUiState, loaded: SettingsUiState): SettingsUiState =
+        target.copy(
+            serverUrl = loaded.serverUrl,
+            serverName = loaded.serverName,
+            username = loaded.username,
+            userId = loaded.userId,
+            selectedLibraryId = loaded.selectedLibraryId,
+            selectedLibraryName = loaded.selectedLibraryName,
+            resolverBaseUrl = loaded.resolverBaseUrl,
+            resolverBaseUrlSource = loaded.resolverBaseUrlSource,
+            resolverUrlDraft = loaded.resolverUrlDraft,
+            approvedCleartextOrigins = loaded.approvedCleartextOrigins,
+            cacheLimitMb = loaded.cacheLimitMb,
+            phashOnPlayback = loaded.phashOnPlayback,
+            bufferProfile = loaded.bufferProfile,
+            lowRamMode = loaded.lowRamMode,
+            seekStepSec = loaded.seekStepSec,
+            availableHomeCategories = loaded.availableHomeCategories,
+            selectedHomeCategoryIds = loaded.selectedHomeCategoryIds,
+            hiddenChannelIds = loaded.hiddenChannelIds,
+            hiddenChannelNames = loaded.hiddenChannelNames,
+            excludedTags = loaded.excludedTags,
+            availableLibraries = loaded.availableLibraries,
+            hasPendingHistoryImport = loaded.hasPendingHistoryImport
+        )
 
     /**
      * Imports the data of an install without account isolation.
@@ -483,7 +439,7 @@ class SettingsViewModel(
             _uiState.update {
                 it.copy(
                     isCheckingConnections = false,
-                    jellyfinConnectionStatus = connectionMessage(jellyfin),
+                    jellyfinConnectionStatus = formatConnectionMessage(context, jellyfin),
                     resolverConnectionStatus = when {
                         resolver == null -> context.getString(R.string.settings_not_configured)
 
@@ -492,17 +448,16 @@ class SettingsViewModel(
                             resolverUrl
                         )
 
-                        else -> connectionMessage(resolver)
+                        else -> formatConnectionMessage(context, resolver)
                     }
                 )
             }
         }
     }
 
-    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearCache(context: Context) {
         viewModelScope.launch {
-            val cleared = withContext(Dispatchers.IO) { clearImageCache(context) }
+            val cleared = withContext(Dispatchers.IO) { clearCoilImageCache(context) }
             _uiState.update {
                 it.copy(
                     statusMessage = if (cleared) {
@@ -515,13 +470,6 @@ class SettingsViewModel(
         }
     }
 
-    @OptIn(coil.annotation.ExperimentalCoilApi::class)
-    private fun clearImageCache(context: Context): Boolean = runCatching {
-        val imageLoader = Coil.imageLoader(context)
-        imageLoader.memoryCache?.clear()
-        imageLoader.diskCache?.clear()
-    }.isSuccess
-
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
     }
@@ -529,38 +477,18 @@ class SettingsViewModel(
     fun exportDiagnostics(context: Context, destination: Uri) {
         val report = AppLog.exportText()
         viewModelScope.launch {
-            val writeResult = withContext(Dispatchers.IO) {
-                runCatching {
-                    val output = context.contentResolver.openOutputStream(destination, "wt")
-                        ?: error("Could not open the selected destination")
-                    output.bufferedWriter(Charsets.UTF_8).use { it.write(report) }
-                }
-            }
-
+            val writeResult = writeDiagnosticsToDestination(context, destination, report)
             if (writeResult.isFailure) {
                 _uiState.update {
-                    it.copy(statusMessage = context.getString(com.adulthub.tv.R.string.settings_diagnostics_failed))
+                    it.copy(statusMessage = context.getString(R.string.settings_diagnostics_failed))
                 }
                 return@launch
             }
 
             _uiState.update {
-                it.copy(statusMessage = context.getString(com.adulthub.tv.R.string.settings_diagnostics_saved))
+                it.copy(statusMessage = context.getString(R.string.settings_diagnostics_saved))
             }
-            runCatching {
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_STREAM, destination)
-                    clipData = ClipData.newUri(context.contentResolver, "Adult Hub diagnostics", destination)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                val chooser = Intent.createChooser(
-                    shareIntent,
-                    context.getString(com.adulthub.tv.R.string.settings_diagnostics_share_title)
-                ).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (context !is android.app.Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(chooser)
-            }
+            shareDiagnosticsFile(context, destination)
         }
     }
 
@@ -631,7 +559,7 @@ class SettingsViewModel(
 
     fun logout(cacheContext: Context? = null) {
         viewModelScope.launch {
-            cacheContext?.let { withContext(Dispatchers.IO) { clearImageCache(it) } }
+            cacheContext?.let { withContext(Dispatchers.IO) { clearCoilImageCache(it) } }
             // The session is only closed when the stored session could be cleared.
             authRepository.logout().onFailure { error ->
                 _uiState.update {
@@ -696,21 +624,4 @@ class SettingsViewModel(
         }
         false
     }
-
-    /**
-     * A 404 or 405 from the Resolver endpoint means the address answers but does
-     * not serve the Resolver, which is the LAN Jellyfin fallback case. Other
-     * failures stay generic, so a timeout is not reported as a wrong address.
-     */
-    private fun Throwable?.isResolverNotServed(): Boolean = this is retrofit2.HttpException && code() in setOf(404, 405)
-
-    private fun <T> connectionMessage(result: Result<T>): String = result.fold(
-        onSuccess = { context.getString(R.string.settings_connection_connected) },
-        onFailure = { error ->
-            context.getString(
-                R.string.settings_connection_unavailable,
-                error.userFacingMessage(context, R.string.settings_error_request_failed)
-            ).take(100)
-        }
-    )
 }

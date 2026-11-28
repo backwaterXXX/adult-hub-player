@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -152,106 +153,116 @@ fun MovieCard(
                     }
                 )
 
-                // Genre badge top-left
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val firstGenre = item.genres.firstOrNull().orEmpty()
-                    if (firstGenre.isNotBlank()) {
-                        GenreBadge(genre = firstGenre)
-                    }
-                }
-
-                // Watched badge top-right
-                if (item.isPlayed) {
-                    WatchedBadge(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                    )
-                }
-
-                // Quality badge bottom-left: the tier comes from the server, so it
-                // matches the library filter exactly.
-                item.qualityBadge?.let { badge ->
-                    QualityBadge(
-                        badge = badge,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(horizontal = 8.dp, vertical = if (item.progressFraction > 0f) 12.dp else 8.dp)
-                    )
-                }
-
-                // Duration badge bottom-right
-                val durationText = formattedDurationLabel(item)
-                if (durationText.isNotBlank()) {
-                    DurationBadge(
-                        durationText = durationText,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(horizontal = 8.dp, vertical = if (!item.isPlayed && item.progressFraction > 0f) 12.dp else 8.dp)
-                    )
-                }
-
-                // Resume progress bar if partially played and not completed
-                if (!item.isPlayed && item.progressFraction > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .background(Color(0x80000000))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(item.progressFraction)
-                                .background(NeonPink)
-                        )
-                    }
-                }
+                MovieCardThumbnailOverlays(item = item)
             }
 
-            Column(
+            MovieCardMetadata(item = item)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.MovieCardThumbnailOverlays(item: TvItem) {
+    // Genre badge top-left
+    Row(
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val firstGenre = item.genres.firstOrNull().orEmpty()
+        if (firstGenre.isNotBlank()) {
+            GenreBadge(genre = firstGenre)
+        }
+    }
+
+    // Watched badge top-right
+    if (item.isPlayed) {
+        WatchedBadge(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+        )
+    }
+
+    // Quality badge bottom-left: the tier comes from the server, so it
+    // matches the library filter exactly.
+    item.qualityBadge?.let { badge ->
+        QualityBadge(
+            badge = badge,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(horizontal = 8.dp, vertical = if (item.progressFraction > 0f) 12.dp else 8.dp)
+        )
+    }
+
+    // Duration badge bottom-right
+    val durationText = formattedDurationLabel(item)
+    if (durationText.isNotBlank()) {
+        DurationBadge(
+            durationText = durationText,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(horizontal = 8.dp, vertical = if (!item.isPlayed && item.progressFraction > 0f) 12.dp else 8.dp)
+        )
+    }
+
+    // Resume progress bar if partially played and not completed
+    if (!item.isPlayed && item.progressFraction > 0f) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .height(4.dp)
+                .background(Color(0x80000000))
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.SemiBold
-                )
+                    .fillMaxHeight()
+                    .fillMaxWidth(item.progressFraction)
+                    .background(NeonPink)
+            )
+        }
+    }
+}
 
-                val meta = buildString {
-                    item.year?.let { append(it) }
-                    // Telegram items rarely have a production studio, so the source
-                    // channel keeps the second line informative on the card.
-                    val studio = item.studios.firstOrNull() ?: item.channelName
-                    if (!studio.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" • ")
-                        append(studio)
-                    }
-                }
+@Composable
+private fun MovieCardMetadata(item: TvItem) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontWeight = FontWeight.SemiBold
+        )
 
-                if (meta.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+        val meta = buildString {
+            item.year?.let { append(it) }
+            // Telegram items rarely have a production studio, so the source
+            // channel keeps the second line informative on the card.
+            val studio = item.studios.firstOrNull() ?: item.channelName
+            if (!studio.isNullOrBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(studio)
             }
+        }
+
+        if (meta.isNotBlank()) {
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

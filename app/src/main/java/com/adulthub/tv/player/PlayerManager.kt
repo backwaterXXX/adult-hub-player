@@ -10,8 +10,6 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -23,12 +21,10 @@ import androidx.media3.session.MediaSession
 import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.R
 import com.adulthub.tv.data.local.BufferProfile
+import com.adulthub.tv.data.model.PlaybackInfo
 import com.adulthub.tv.data.resolver.VideoVariant
-import com.adulthub.tv.data.resolver.formatBitrate
-import com.adulthub.tv.data.resolver.formatQualityDescriptor
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.ui.components.userFacingMessage
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
@@ -52,6 +48,7 @@ private const val MAX_AUTOMATIC_RETRIES = 3
 private const val STABLE_PLAYBACK_MS = 30_000L
 private const val QUALITY_SWITCH_TIMEOUT_MS = 20_000L
 private const val QUALITY_SWITCH_MAX_PROGRESS_EXTENSIONS = 2
+private const val MEDIA_SESSION_ID = "AdultHubTvSession"
 
 private data class PlaybackRequest(
     val itemId: String,
@@ -92,34 +89,12 @@ class PlayerManager(
     private var pendingQualitySwitch: PendingQualitySwitch? = null
     private var qualitySwitchTimeoutJob: Job? = null
     private var released = false
-    private var preparingStartedAt: Long? = null
-    private var readyLoggedForCurrentMedia = false
-    private var videoDecoderName: String? = null
-    private var audioDecoderName: String? = null
-    private var totalDroppedFrames = 0
-    private var firstFrameMs: Long? = null
-    private var hasRenderedFirstFrame = false
-    private var bufferingStartedAtMs: Long? = null
-    private var rebufferCount = 0
-    private var totalRebufferDurationMs = 0L
-    private var pendingSeekAtMs: Long? = null
-    private var seekBufferingStartedAtMs: Long? = null
-    private var lastSeekBufferDurationMs: Long? = null
-
-    @Volatile private var streamFileSizeBytes: Long? = null
-
-    @Volatile private var streamContentType: String? = null
-
-    // Written from the ExoPlayer loader thread and read on the main thread, so a plain
-    // volatile += would lose increments between the read and the write-back.
-    private val totalBytesTransferred = AtomicLong()
-    private var downloadRateSampleBytes = 0L
-    private var downloadRateSampleAtMs = 0L
-    private var lastDownloadRateBps: Long? = null
+    private val metrics = PlaybackMetricsTracker()
 
     /** The quality variant the player was told to play, when the server describes it. */
     @Volatile var activeQuality: VideoVariant? = null
         private set
+
     private val analyticsListener = object : AnalyticsListener {
         override fun onVideoDecoderInitialized(
             eventTime: AnalyticsListener.EventTime,
@@ -127,7 +102,7 @@ class PlayerManager(
             initializedTimestampMs: Long,
             initializationDurationMs: Long
         ) {
-            videoDecoderName = decoderName
+            metrics.videoDecoderName = decoderName
             Log.i(TAG, "Video decoder initialized: $decoderName")
         }
 
@@ -137,7 +112,7 @@ class PlayerManager(
             initializedTimestampMs: Long,
             initializationDurationMs: Long
         ) {
-            audioDecoderName = decoderName
+            metrics.audioDecoderName = decoderName
             Log.i(TAG, "Audio decoder initialized: $decoderName")
         }
 
@@ -146,7 +121,7 @@ class PlayerManager(
             droppedFrames: Int,
             elapsedMs: Long
         ) {
-            totalDroppedFrames += droppedFrames
+            metrics.totalDroppedFrames += droppedFrames
         }
     }
 
@@ -195,23 +170,10 @@ class PlayerManager(
             }
 
             when (playbackState) {
-                Player.STATE_BUFFERING -> {
-                    val now = SystemClock.elapsedRealtime()
-                    if (hasRenderedFirstFrame && bufferingStartedAtMs == null) {
-                        bufferingStartedAtMs = now
-                        rebufferCount++
-                    }
-                    val seekAt = pendingSeekAtMs
-                    if (seekAt != null && now - seekAt <= SEEK_BUFFER_CORRELATION_WINDOW_MS) {
-                        seekBufferingStartedAtMs = now
-                        pendingSeekAtMs = null
-                    } else if (seekAt != null) {
-                        pendingSeekAtMs = null
-                    }
-                }
+                Player.STATE_BUFFERING -> metrics.onBuffering()
 
                 Player.STATE_READY -> {
-                    finishBufferingMeasurement()
+                    metrics.finishBufferingMeasurement()
                     // The retry budget is not reset here: a stream that reaches READY for a
                     // moment and fails again would otherwise retry forever. It is reset once
                     // the playback ran long enough to count as stable.
@@ -219,12 +181,7 @@ class PlayerManager(
                     retryJob = null
                     _retryStatus.value = null
                     _errorMessage.value = null
-                    if (!readyLoggedForCurrentMedia) {
-                        readyLoggedForCurrentMedia = true
-                        preparingStartedAt?.let { startedAt ->
-                            Log.i(TAG, "media_ready_ms=${SystemClock.elapsedRealtime() - startedAt}")
-                        }
-                    }
+                    metrics.onReadyLogged()
                     val currentPos = exoPlayer.currentPosition
                     _currentPositionMs.value = currentPos
                     onPlaybackReady?.invoke(currentPos)
@@ -234,7 +191,7 @@ class PlayerManager(
                 }
 
                 Player.STATE_ENDED -> {
-                    finishBufferingMeasurement()
+                    metrics.finishBufferingMeasurement()
                     // An ended stream is a finished switch: without this the switch would hang
                     // until the timeout, which would then replay the previous source.
                     pendingQualitySwitch?.let { pending ->
@@ -243,7 +200,7 @@ class PlayerManager(
                     onPlaybackEnded?.invoke()
                 }
 
-                Player.STATE_IDLE -> finishBufferingMeasurement()
+                Player.STATE_IDLE -> metrics.finishBufferingMeasurement()
             }
         }
 
@@ -252,8 +209,8 @@ class PlayerManager(
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
-            if (reason == Player.DISCONTINUITY_REASON_SEEK && hasRenderedFirstFrame) {
-                pendingSeekAtMs = SystemClock.elapsedRealtime()
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                metrics.onSeekDiscontinuity()
             }
         }
 
@@ -268,13 +225,7 @@ class PlayerManager(
         }
 
         override fun onRenderedFirstFrame() {
-            val now = SystemClock.elapsedRealtime()
-            preparingStartedAt?.let { startedAt ->
-                if (firstFrameMs == null) firstFrameMs = now - startedAt
-                Log.i(TAG, "first_frame_ms=$firstFrameMs")
-            }
-            hasRenderedFirstFrame = true
-            preparingStartedAt = null
+            metrics.onRenderedFirstFrame()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -292,45 +243,7 @@ class PlayerManager(
             }
             if (scheduleAutomaticRetry(error)) return
             _retryStatus.value = null
-            val friendlyMessage = when (error.errorCode) {
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                    context.getString(R.string.player_error_network)
-
-                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                    context.getString(R.string.player_error_server)
-
-                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-                PlaybackException.ERROR_CODE_DECODING_FAILED,
-                PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ->
-                    context.getString(R.string.player_error_decoder)
-
-                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
-                PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
-                    context.getString(R.string.player_error_audio_output)
-
-                else -> context.getString(R.string.player_error_unknown)
-            }
-            val failureStage = when {
-                error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                    context.getString(R.string.player_stage_server_response)
-
-                error.errorCodeName.startsWith("ERROR_CODE_IO_") -> context.getString(R.string.player_stage_network)
-
-                error.errorCodeName.startsWith("ERROR_CODE_PARSING_") -> context.getString(R.string.player_stage_media_format)
-
-                error.errorCodeName.contains("DECOD", ignoreCase = true) -> context.getString(R.string.player_stage_video_decoder)
-
-                error.errorCodeName.startsWith("ERROR_CODE_AUDIO_TRACK_") -> context.getString(R.string.player_stage_audio_output)
-
-                else -> context.getString(R.string.player_stage_playback)
-            }
-            val diagnosticMessage = context.getString(
-                R.string.player_error_diagnostic,
-                friendlyMessage,
-                failureStage,
-                error.errorCodeName
-            )
+            val diagnosticMessage = formatPlaybackErrorMessage(context, error)
             _errorMessage.value = diagnosticMessage
             onPlaybackError?.invoke(diagnosticMessage)
         }
@@ -505,7 +418,7 @@ class PlayerManager(
                     finishQualitySwitch(false)
                     return@launch
                 }
-                val transferred = totalBytesTransferred.get()
+                val transferred = metrics.totalBytesTransferred.get()
                 val progressed = transferred > transferredBytesAtLastCheck
                 transferredBytesAtLastCheck = transferred
                 if (progressed && progressExtensions < QUALITY_SWITCH_MAX_PROGRESS_EXTENSIONS) {
@@ -531,31 +444,10 @@ class PlayerManager(
         check(!released) { "Cannot start playback after PlayerManager.release()" }
         _errorMessage.value = null
         _durationMs.value = 0L
-        streamFileSizeBytes = null
-        streamContentType = null
-        videoDecoderName = null
-        audioDecoderName = null
-        // Playback statistics always describe the current attempt. Automatic retries therefore
-        // restart the counters as well, otherwise several attempts are reported as one session
-        // and the buffering of a retry is counted as a rebuffer of the previous attempt.
-        totalDroppedFrames = 0
-        firstFrameMs = null
-        hasRenderedFirstFrame = false
-        bufferingStartedAtMs = null
-        rebufferCount = 0
-        totalRebufferDurationMs = 0L
-        pendingSeekAtMs = null
-        seekBufferingStartedAtMs = null
-        lastSeekBufferDurationMs = null
-        totalBytesTransferred.set(0L)
-        downloadRateSampleBytes = 0L
-        downloadRateSampleAtMs = 0L
-        lastDownloadRateBps = null
+        metrics.resetForAttempt()
         if (resetPlaybackSpeed) {
             exoPlayer.setPlaybackSpeed(1.0f)
         }
-        preparingStartedAt = SystemClock.elapsedRealtime()
-        readyLoggedForCurrentMedia = false
         stopPositionPolling()
 
         val initialUrl = streamUrl.toHttpUrlOrNull()
@@ -573,9 +465,9 @@ class PlayerManager(
         val trackingDataSourceFactory = androidx.media3.datasource.DataSource.Factory {
             FileSizeTrackingDataSource(
                 upstream = httpDataSourceFactory.createDataSource(),
-                onFileSize = { size -> if (size > 0L) streamFileSizeBytes = size },
-                onContentType = { contentType -> streamContentType = contentType },
-                onBytesTransferred = { count -> totalBytesTransferred.addAndGet(count.toLong()) }
+                onFileSize = { size -> if (size > 0L) metrics.streamFileSizeBytes = size },
+                onContentType = { contentType -> metrics.streamContentType = contentType },
+                onBytesTransferred = { count -> metrics.totalBytesTransferred.addAndGet(count.toLong()) }
             )
         }
         val mediaSourceFactory = DefaultMediaSourceFactory(trackingDataSourceFactory)
@@ -669,7 +561,8 @@ class PlayerManager(
      * Without a provider the previous address is used again, because some streams
      * stay valid and the retry only has to restart the transfer.
      */
-    private suspend fun resolveStreamUrlForRetry(request: PlaybackRequest, positionMs: Long): String? = resolveRetryStreamUrl(streamUrlProvider, request.itemId, positionMs, request.streamUrl)
+    private suspend fun resolveStreamUrlForRetry(request: PlaybackRequest, positionMs: Long): String? =
+        resolveRetryStreamUrl(streamUrlProvider, request.itemId, positionMs, request.streamUrl)
 
     private fun isTransient(error: PlaybackException): Boolean {
         if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
@@ -809,219 +702,14 @@ class PlayerManager(
     }
 
     fun getTechnicalInfo(
-        playbackInfo: com.adulthub.tv.data.model.PlaybackInfo,
+        playbackInfo: PlaybackInfo,
         resolverLatencyMs: Long? = null,
         reportedVariant: VideoVariant? = null
-    ): PlaybackTechnicalInfo {
-        val videoFormat = exoPlayer.videoFormat
-        val audioFormat = exoPlayer.audioFormat
-
-        val decoderLabel = decoderMode(videoDecoderName, audioDecoderName)
-        val playMethodLabel = playMethod(playbackInfo.streamUrl)
-
-        val res = if (videoFormat != null && videoFormat.width > 0 && videoFormat.height > 0) {
-            "${videoFormat.width}x${videoFormat.height}"
-        } else {
-            "Unknown"
-        }
-
-        val fps = if (videoFormat != null && videoFormat.frameRate > 0) {
-            String.format(java.util.Locale.US, "%.1f fps", videoFormat.frameRate)
-        } else {
-            "Unknown"
-        }
-
-        val vCodec = when {
-            videoFormat?.sampleMimeType?.contains("avc", ignoreCase = true) == true ||
-                videoFormat?.codecs?.contains("avc", ignoreCase = true) == true -> "H.264 (AVC)"
-
-            videoFormat?.sampleMimeType?.contains("hevc", ignoreCase = true) == true ||
-                videoFormat?.codecs?.contains("hevc", ignoreCase = true) == true -> "H.265 (HEVC)"
-
-            videoFormat?.sampleMimeType?.contains("vp9", ignoreCase = true) == true -> "VP9"
-
-            videoFormat?.sampleMimeType?.contains("av01", ignoreCase = true) == true -> "AV1"
-
-            !videoFormat?.sampleMimeType.isNullOrBlank() -> videoFormat.sampleMimeType.orEmpty()
-
-            else -> "Unknown"
-        }
-
-        val fileSizeForBitrate = streamFileSizeBytes ?: playbackInfo.fileSizeBytes
-        val durationMs = exoPlayer.duration.takeIf { it > 0L } ?: playbackInfo.durationMs ?: 0L
-        val estimatedBitrate = fileSizeForBitrate?.takeIf { it > 0L && durationMs > 0L }
-            ?.let { (it * 8_000L / durationMs).coerceAtLeast(1L).toInt() }
-        // Bitrate hierarchy: what the decoder reports, then what the server knows about
-        // the variant, then what the file size implies. None of them is ever guessed as 0.
-        val variant = activeQuality ?: reportedVariant
-        val contentBitrate = videoFormat?.bitrate?.takeIf { it > 0 }?.toLong()
-            ?: variant?.bitrate
-            ?: variant?.estimatedAverageBitrate
-            ?: estimatedBitrate?.toLong()
-        val vBitrate = contentBitrate?.let {
-            val text = if (it >= 1_000_000L) {
-                String.format(java.util.Locale.US, "%.1f Mbps", it / 1_000_000.0)
-            } else {
-                "${it / 1000} kbps"
-            }
-            if (videoFormat?.bitrate?.let { value -> value > 0 } == true) text else "~$text"
-        } ?: "Unknown"
-
-        val aCodec = when {
-            audioFormat?.sampleMimeType?.contains("mp4a", ignoreCase = true) == true ||
-                audioFormat?.sampleMimeType?.contains("aac", ignoreCase = true) == true -> "AAC"
-
-            audioFormat?.sampleMimeType?.contains("ac3", ignoreCase = true) == true -> "AC-3"
-
-            audioFormat?.sampleMimeType?.contains("eac3", ignoreCase = true) == true -> "E-AC-3"
-
-            audioFormat?.sampleMimeType?.contains("opus", ignoreCase = true) == true -> "Opus"
-
-            !audioFormat?.sampleMimeType.isNullOrBlank() -> audioFormat.sampleMimeType.orEmpty()
-
-            else -> "Unknown"
-        }
-
-        val channels = when (audioFormat?.channelCount) {
-            1 -> "Mono (1.0)"
-            2 -> "Stereo (2.0)"
-            6 -> "5.1 Surround"
-            8 -> "7.1 Surround"
-            else -> if (audioFormat?.channelCount != null && audioFormat.channelCount > 0) "${audioFormat.channelCount} ch" else "Unknown"
-        }
-
-        val sampleRate = if (audioFormat != null && audioFormat.sampleRate > 0) {
-            "${audioFormat.sampleRate} Hz"
-        } else {
-            "Unknown"
-        }
-
-        val path = runCatching { Uri.parse(playbackInfo.streamUrl).path.orEmpty() }.getOrDefault("")
-        val container = listOfNotNull(playbackInfo.container, streamContentType, path.substringAfterLast('.', ""))
-            .firstNotNullOfOrNull(::containerLabel) ?: "Unknown"
-
-        val bufferHealth = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
-
-        return PlaybackTechnicalInfo(
-            playMethod = playMethodLabel,
-            resolution = res,
-            frameRate = fps,
-            videoCodec = vCodec,
-            videoBitrate = vBitrate,
-            audioCodec = aCodec,
-            audioChannels = channels,
-            audioSampleRate = sampleRate,
-            container = container,
-            bufferHealthMs = bufferHealth,
-            streamUrl = playbackInfo.streamUrl,
-            fileSize = formatFileSize(
-                streamFileSizeBytes ?: playbackInfo.fileSizeBytes?.takeIf { it >= MIN_TRUSTWORTHY_FILE_SIZE_BYTES }
-            ),
-            retryCount = totalRetryCount,
-            resolverLatencyMs = resolverLatencyMs,
-            decoderMode = decoderLabel,
-            droppedFrames = totalDroppedFrames,
-            firstFrameMs = firstFrameMs,
-            rebufferCount = rebufferCount,
-            rebufferDurationMs = totalRebufferDurationMs +
-                (bufferingStartedAtMs?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) } ?: 0L),
-            lastSeekBufferDurationMs = lastSeekBufferDurationMs,
-            qualityLabel = variant?.let(::formatQualityDescriptor) ?: "Unknown",
-            downloadRate = formatBitrate(sampleDownloadRateBps()) ?: "Unknown"
-        )
-    }
-
-    /**
-     * Measures the download speed between two HUD refreshes.
-     *
-     * Only bytes that actually arrived are counted. Before the first usable sample the
-     * rate stays unknown, and a sample without transferred bytes keeps the last known
-     * value instead of claiming a speed that was not measured.
-     */
-    private fun sampleDownloadRateBps(): Long? {
-        val now = SystemClock.elapsedRealtime()
-        val bytes = totalBytesTransferred.get()
-        if (downloadRateSampleAtMs == 0L) {
-            downloadRateSampleAtMs = now
-            downloadRateSampleBytes = bytes
-            return null
-        }
-        val elapsedMs = now - downloadRateSampleAtMs
-        if (elapsedMs < 500L) return lastDownloadRateBps
-        val deltaBytes = bytes - downloadRateSampleBytes
-        downloadRateSampleAtMs = now
-        downloadRateSampleBytes = bytes
-        if (deltaBytes > 0L) {
-            lastDownloadRateBps = deltaBytes * 8_000L / elapsedMs
-        }
-        return lastDownloadRateBps
-    }
-
-    private fun finishBufferingMeasurement() {
-        val now = SystemClock.elapsedRealtime()
-        bufferingStartedAtMs?.let { startedAt ->
-            val durationMs = (now - startedAt).coerceAtLeast(0L)
-            totalRebufferDurationMs += durationMs
-            Log.i(TAG, "rebuffer_event_ms=$durationMs total_rebuffers=$rebufferCount")
-            bufferingStartedAtMs = null
-        }
-        seekBufferingStartedAtMs?.let { startedAt ->
-            lastSeekBufferDurationMs = (now - startedAt).coerceAtLeast(0L)
-            Log.i(TAG, "seek_buffer_ms=$lastSeekBufferDurationMs")
-            seekBufferingStartedAtMs = null
-        }
-    }
+    ): PlaybackTechnicalInfo = metrics.buildTechnicalInfo(
+        exoPlayer = exoPlayer,
+        playbackInfo = playbackInfo,
+        resolverLatencyMs = resolverLatencyMs,
+        variant = activeQuality ?: reportedVariant,
+        totalRetryCount = totalRetryCount
+    )
 }
-
-private fun formatFileSize(bytes: Long?): String {
-    if (bytes == null || bytes <= 0L) return "Unknown"
-    if (bytes < MIN_TRUSTWORTHY_FILE_SIZE_BYTES) return "Unknown"
-
-    val megabytes = bytes / (1024.0 * 1024.0)
-    return if (megabytes >= 1024.0) {
-        String.format(java.util.Locale.US, "%.1f GB", megabytes / 1024.0)
-    } else {
-        String.format(java.util.Locale.US, "%.1f MB", megabytes)
-    }
-}
-
-private const val MIN_TRUSTWORTHY_FILE_SIZE_BYTES = 1024L * 1024L
-private const val MEDIA_SESSION_ID = "AdultHubTvSession"
-
-private fun containerLabel(value: String): String? = when (value.substringBefore(';').trim().lowercase()) {
-    "mkv", "matroska", "video/x-matroska" -> "MKV"
-    "mp4", "m4v", "video/mp4", "application/mp4" -> "MP4"
-    "webm", "video/webm" -> "WebM"
-    "mov", "video/quicktime" -> "MOV"
-    "m3u8", "hls", "application/vnd.apple.mpegurl", "application/x-mpegurl" -> "HLS"
-    "avi", "video/x-msvideo" -> "AVI"
-    "mpeg", "mpg", "video/mpeg" -> "MPEG"
-    else -> null
-}
-
-data class PlaybackTechnicalInfo(
-    val playMethod: String,
-    val resolution: String,
-    val frameRate: String,
-    val videoCodec: String,
-    val videoBitrate: String,
-    val audioCodec: String,
-    val audioChannels: String,
-    val audioSampleRate: String,
-    val container: String,
-    val bufferHealthMs: Long,
-    val streamUrl: String,
-    val fileSize: String,
-    val retryCount: Int = 0,
-    val resolverLatencyMs: Long? = null,
-    val decoderMode: String = "Hardware (HW)",
-    val droppedFrames: Int = 0,
-    val firstFrameMs: Long? = null,
-    val rebufferCount: Int = 0,
-    val rebufferDurationMs: Long = 0L,
-    val lastSeekBufferDurationMs: Long? = null,
-    val qualityLabel: String = "Unknown",
-    val downloadRate: String = "Unknown"
-)
-
-private const val SEEK_BUFFER_CORRELATION_WINDOW_MS = 3_000L

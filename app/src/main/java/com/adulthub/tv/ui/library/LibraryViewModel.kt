@@ -4,12 +4,10 @@ import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.ChannelSortMode
 import com.adulthub.tv.data.model.DurationFilter
-import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.QualityTier
 import com.adulthub.tv.data.model.SortOrder
 import com.adulthub.tv.data.model.TvCategory
@@ -23,23 +21,20 @@ import com.adulthub.tv.data.repository.PersonRepository
 import com.adulthub.tv.data.repository.StudioRepository
 import com.adulthub.tv.data.resolver.VideoDto
 import com.adulthub.tv.data.resolver.resolveResolverUrl
-import com.adulthub.tv.ui.components.userFacingMessage
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
  * State and actions of the library screen. Each tab with paging or a search of its own
- * is delegated to a controller; this class keeps the shared state, the All tab, and
- * the navigation events.
+ * is delegated to a controller; this class coordinates shared state, settings observers,
+ * and navigation events.
  */
 class LibraryViewModel(
     private val libraryRepository: LibraryRepository,
@@ -58,6 +53,15 @@ class LibraryViewModel(
     private val _navEvents = MutableSharedFlow<LibraryNavEvent>()
     val navEvents: SharedFlow<LibraryNavEvent> = _navEvents.asSharedFlow()
 
+    private val allItemsTab = AllItemsTabController(
+        scope = viewModelScope,
+        uiState = _uiState,
+        navEvents = _navEvents,
+        libraryRepository = libraryRepository,
+        personRepository = personRepository,
+        studioRepository = studioRepository,
+        context = context
+    )
     private val randomTab = RandomTabController(
         scope = viewModelScope,
         uiState = _uiState,
@@ -91,10 +95,6 @@ class LibraryViewModel(
     )
     private val savedFilters = LibrarySavedFilters(savedStateHandle)
 
-    private var allItemsLoadJob: Job? = null
-    private var allItemsGeneration = 0L
-    private var allItemsRequestInFlight = false
-
     init {
         _uiState.value = savedFilters.restore(_uiState.value)
         loadAllItems(reset = true)
@@ -104,150 +104,68 @@ class LibraryViewModel(
         viewModelScope.launch {
             _uiState.collect { state -> savedFilters.save(state) }
         }
-        settingsDataStore?.let { settings ->
-            viewModelScope.launch {
-                settings.resolverBaseUrl.distinctUntilChanged().collect { url ->
-                    _uiState.update { state ->
-                        state.copy(
-                            channelsState = state.channelsState.copy(resolverBaseUrl = url)
-                        )
-                    }
+        settingsDataStore?.let(::observeSettings)
+    }
+
+    private fun observeSettings(settings: SettingsDataStore) {
+        viewModelScope.launch {
+            settings.resolverBaseUrl.distinctUntilChanged().collect { url ->
+                _uiState.update { state ->
+                    state.copy(channelsState = state.channelsState.copy(resolverBaseUrl = url))
                 }
             }
-            viewModelScope.launch {
-                settings.channelSortMode.distinctUntilChanged().collect { mode ->
-                    _uiState.update { state ->
-                        val sorted = applyChannelFilters(
-                            state.channelsState.rawChannelVideos,
-                            state.channelsState.durationFilter,
-                            state.channelsState.excludedTags,
-                            mode
+        }
+        viewModelScope.launch {
+            settings.channelSortMode.distinctUntilChanged().collect { mode ->
+                _uiState.update { state ->
+                    val sorted = applyChannelFilters(
+                        state.channelsState.rawChannelVideos,
+                        state.channelsState.durationFilter,
+                        state.channelsState.excludedTags,
+                        mode
+                    )
+                    state.copy(
+                        channelsState = state.channelsState.copy(
+                            sortMode = mode,
+                            channelVideos = sorted
                         )
-                        state.copy(
-                            channelsState = state.channelsState.copy(
-                                sortMode = mode,
-                                channelVideos = sorted
-                            )
-                        )
-                    }
+                    )
                 }
             }
-            viewModelScope.launch {
-                settings.excludedTags.distinctUntilChanged().collect { excluded ->
-                    _uiState.update { state ->
-                        val allState = state.allState
-                        val randomState = state.randomState
-                        val cs = state.channelsState
-                        val allFiltered = applyAllItemsFilters(allState.rawItems, allState.durationFilter, excluded, allState.unwatchedOnly)
-                        val randomFiltered = applyAllItemsFilters(randomState.rawItems, randomState.durationFilter, excluded, randomState.unwatchedOnly)
-                        val chFiltered = applyChannelFilters(cs.rawChannelVideos, cs.durationFilter, excluded, cs.sortMode)
-                        state.copy(
-                            allState = allState.copy(excludedTags = excluded, items = allFiltered),
-                            randomState = randomState.copy(excludedTags = excluded, items = randomFiltered),
-                            channelsState = cs.copy(excludedTags = excluded, channelVideos = chFiltered)
-                        )
-                    }
+        }
+        viewModelScope.launch {
+            settings.excludedTags.distinctUntilChanged().collect { excluded ->
+                _uiState.update { state ->
+                    val allState = state.allState
+                    val randomState = state.randomState
+                    val cs = state.channelsState
+                    val allFiltered = applyAllItemsFilters(allState.rawItems, allState.durationFilter, excluded, allState.unwatchedOnly)
+                    val randomFiltered = applyAllItemsFilters(randomState.rawItems, randomState.durationFilter, excluded, randomState.unwatchedOnly)
+                    val chFiltered = applyChannelFilters(cs.rawChannelVideos, cs.durationFilter, excluded, cs.sortMode)
+                    state.copy(
+                        allState = allState.copy(excludedTags = excluded, items = allFiltered),
+                        randomState = randomState.copy(excludedTags = excluded, items = randomFiltered),
+                        channelsState = cs.copy(excludedTags = excluded, channelVideos = chFiltered)
+                    )
                 }
             }
-            viewModelScope.launch {
-                settings.hiddenChannelIds.distinctUntilChanged().collect { hidden ->
-                    _uiState.update { state ->
-                        val cs = state.channelsState
-                        val visible = cs.channels.filter { it.id !in hidden }
-                        state.copy(
-                            channelsState = cs.copy(hiddenChannelIds = hidden, channels = visible)
-                        )
-                    }
+        }
+        viewModelScope.launch {
+            settings.hiddenChannelIds.distinctUntilChanged().collect { hidden ->
+                _uiState.update { state ->
+                    val cs = state.channelsState
+                    val visible = cs.channels.filter { it.id !in hidden }
+                    state.copy(channelsState = cs.copy(hiddenChannelIds = hidden, channels = visible))
                 }
             }
         }
     }
 
-    fun loadGenresForFilter() {
-        if (_uiState.value.allState.areGenresLoaded || _uiState.value.allState.isLoadingGenres) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    allState = it.allState.copy(isLoadingGenres = true),
-                    randomState = it.randomState.copy(isLoadingGenres = true)
-                )
-            }
-            val result = libraryRepository.getGenres()
-            _uiState.update { state ->
-                val genres = result.getOrDefault(emptyList()).sortedBy { it.name.lowercase() }
-                state.copy(
-                    allState = state.allState.copy(
-                        genres = genres,
-                        areGenresLoaded = result.isSuccess,
-                        isLoadingGenres = false
-                    ),
-                    randomState = state.randomState.copy(
-                        genres = genres,
-                        areGenresLoaded = result.isSuccess,
-                        isLoadingGenres = false
-                    )
-                )
-            }
-        }
-    }
+    fun loadGenresForFilter() = allItemsTab.loadGenresForFilter()
 
-    fun loadStudiosForFilter() {
-        if (_uiState.value.allState.areStudiosLoaded || _uiState.value.allState.isLoadingStudios) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    allState = it.allState.copy(isLoadingStudios = true),
-                    randomState = it.randomState.copy(isLoadingStudios = true)
-                )
-            }
-            // The filter panel only needs the names; counting every studio would
-            // add one request per studio to a list of several hundred entries.
-            val result = studioRepository.getStudios(limit = 500)
-            _uiState.update { state ->
-                val studios = result.getOrDefault(emptyList()).sortedBy { it.name.lowercase() }
-                state.copy(
-                    allState = state.allState.copy(
-                        studios = studios,
-                        areStudiosLoaded = result.isSuccess,
-                        isLoadingStudios = false
-                    ),
-                    randomState = state.randomState.copy(
-                        studios = studios,
-                        areStudiosLoaded = result.isSuccess,
-                        isLoadingStudios = false
-                    )
-                )
-            }
-        }
-    }
+    fun loadStudiosForFilter() = allItemsTab.loadStudiosForFilter()
 
-    fun loadPerformersForFilter() {
-        if (_uiState.value.allState.arePerformersLoaded || _uiState.value.allState.isLoadingPerformers) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    allState = it.allState.copy(isLoadingPerformers = true),
-                    randomState = it.randomState.copy(isLoadingPerformers = true)
-                )
-            }
-            val result = personRepository.getPersons(limit = 100)
-            _uiState.update { state ->
-                val performers = result.getOrDefault(emptyList()).sortedBy { it.name.lowercase() }
-                state.copy(
-                    allState = state.allState.copy(
-                        performers = performers,
-                        arePerformersLoaded = result.isSuccess,
-                        isLoadingPerformers = false
-                    ),
-                    randomState = state.randomState.copy(
-                        performers = performers,
-                        arePerformersLoaded = result.isSuccess,
-                        isLoadingPerformers = false
-                    )
-                )
-            }
-        }
-    }
+    fun loadPerformersForFilter() = allItemsTab.loadPerformersForFilter()
 
     fun selectTab(tab: LibraryTab) {
         _uiState.update { it.copy(selectedTab = tab) }
@@ -293,175 +211,28 @@ class LibraryViewModel(
 
     fun selectRandomPerformer(performer: TvPerson?) = randomTab.selectPerformer(performer)
 
-    // --- ALL ITEMS TAB ---
+    // --- ALL ITEMS TAB (see AllItemsTabController) ---
 
-    fun loadAllItems(reset: Boolean = false, autoFetchEmptyAttempts: Int = 0) {
-        if (reset) {
-            allItemsGeneration += 1
-            allItemsLoadJob?.cancel()
-            allItemsRequestInFlight = false
-        } else if (allItemsRequestInFlight) {
-            return
-        }
+    fun loadAllItems(reset: Boolean = false, autoFetchEmptyAttempts: Int = 0) =
+        allItemsTab.loadAllItems(reset, autoFetchEmptyAttempts)
 
-        val generation = allItemsGeneration
-        val currentState = _uiState.value.allState
-        val startIndex = if (reset) 0 else currentState.rawItems.size
-        if (!reset && (!currentState.hasMore || currentState.isLoadingMore)) return
-        allItemsRequestInFlight = true
-        allItemsLoadJob = viewModelScope.launch {
-            _uiState.update { state ->
-                state.copy(
-                    allState = if (reset) {
-                        state.allState.copy(isLoading = true, errorMessage = null, items = emptyList(), rawItems = emptyList())
-                    } else {
-                        state.allState.copy(isLoadingMore = true)
-                    }
-                )
-            }
+    fun setDurationFilter(filter: DurationFilter) = allItemsTab.setDurationFilter(filter)
 
-            val filters = buildSet {
-                if (currentState.favoritesOnly) add(ItemFilter.IS_FAVORITE)
-                if (currentState.unwatchedOnly) add(ItemFilter.IS_UNPLAYED)
-            }
-            // Send the whole range to the backend so "under 15 minutes" is not
-            // filtered down to whatever the first page happened to contain.
-            val minDuration = currentState.durationFilter.minMinutes?.takeIf { it > 0 }?.times(60)
-            val maxDuration = currentState.durationFilter.maxMinutes?.times(60)
-            val result = libraryRepository.getItems(
-                startIndex = startIndex,
-                limit = currentState.pageSize,
-                sortBy = currentState.sortBy,
-                sortOrder = currentState.sortOrder,
-                filters = filters,
-                genreIds = listOfNotNull(currentState.selectedGenre?.id?.toUuidOrNull()),
-                studioIds = listOfNotNull(currentState.selectedStudio?.id?.toUuidOrNull()),
-                personIds = listOfNotNull(currentState.selectedPerformer?.id?.toUuidOrNull()),
-                category = currentState.selectedGenre?.name,
-                studio = currentState.selectedStudio?.name,
-                performerId = currentState.selectedPerformer?.id,
-                minDuration = minDuration,
-                maxDuration = maxDuration,
-                quality = currentState.quality.queryValue
-            )
+    fun setQualityFilter(tier: QualityTier) = allItemsTab.setQualityFilter(tier)
 
-            if (generation != allItemsGeneration) return@launch
-            allItemsRequestInFlight = false
+    fun setSort(sortBy: String, sortOrder: SortOrder) = allItemsTab.setSort(sortBy, sortOrder)
 
-            var shouldAutoFetch = false
-            _uiState.update { state ->
-                result.fold(
-                    onSuccess = { page ->
-                        val rawCombined = if (reset) page.items else state.allState.rawItems + page.items
-                        val filtered = applyAllItemsFilters(
-                            rawCombined,
-                            state.allState.durationFilter,
-                            state.allState.excludedTags,
-                            state.allState.unwatchedOnly
-                        )
-                        val hasMore = rawCombined.size < page.totalRecordCount
-                        if (filtered.isEmpty() && hasMore && autoFetchEmptyAttempts < 3) {
-                            shouldAutoFetch = true
-                        }
-                        state.copy(
-                            allState = state.allState.copy(
-                                rawItems = rawCombined,
-                                items = filtered,
-                                totalCount = page.totalRecordCount,
-                                startIndex = startIndex,
-                                isLoading = false,
-                                isLoadingMore = false,
-                                hasMore = hasMore
-                            )
-                        )
-                    },
-                    onFailure = { error ->
-                        state.copy(
-                            allState = state.allState.copy(
-                                isLoading = false,
-                                isLoadingMore = false,
-                                errorMessage = error.userFacingMessage(context, R.string.library_error_movies)
-                            )
-                        )
-                    }
-                )
-            }
-            if (shouldAutoFetch) {
-                loadAllItems(reset = false, autoFetchEmptyAttempts = autoFetchEmptyAttempts + 1)
-            }
-        }
-    }
+    fun toggleFavoritesOnly() = allItemsTab.toggleFavoritesOnly()
 
-    fun setDurationFilter(filter: DurationFilter) {
-        if (_uiState.value.allState.durationFilter == filter) return
-        // Duration bounds are applied by the backend, so the page has to be
-        // refetched instead of narrowing whatever page happens to be loaded.
-        _uiState.update { state -> state.copy(allState = state.allState.copy(durationFilter = filter)) }
-        loadAllItems(reset = true)
-    }
+    fun toggleUnwatchedOnly() = allItemsTab.toggleUnwatchedOnly()
 
-    fun setQualityFilter(tier: QualityTier) {
-        if (_uiState.value.allState.quality == tier) return
-        // The tier is decided and applied by the backend, so the page has to be
-        // refetched instead of narrowing whatever page happens to be loaded.
-        _uiState.update { state -> state.copy(allState = state.allState.copy(quality = tier)) }
-        loadAllItems(reset = true)
-    }
+    fun selectGenre(genre: TvCategory?) = allItemsTab.selectGenre(genre)
 
-    fun setSort(sortBy: String, sortOrder: SortOrder) {
-        _uiState.update { state ->
-            state.copy(allState = state.allState.copy(sortBy = sortBy, sortOrder = sortOrder))
-        }
-        loadAllItems(reset = true)
-    }
+    fun selectCatalogStudio(studio: TvStudio?) = allItemsTab.selectCatalogStudio(studio)
 
-    fun toggleFavoritesOnly() {
-        _uiState.update { state ->
-            state.copy(allState = state.allState.copy(favoritesOnly = !state.allState.favoritesOnly))
-        }
-        loadAllItems(reset = true)
-    }
+    fun selectPerformer(performer: TvPerson?) = allItemsTab.selectPerformer(performer)
 
-    fun toggleUnwatchedOnly() {
-        _uiState.update { state ->
-            state.copy(allState = state.allState.copy(unwatchedOnly = !state.allState.unwatchedOnly))
-        }
-        loadAllItems(reset = true)
-    }
-
-    fun selectGenre(genre: TvCategory?) {
-        _uiState.update { state -> state.copy(allState = state.allState.copy(selectedGenre = genre)) }
-        loadAllItems(reset = true)
-    }
-
-    fun selectCatalogStudio(studio: TvStudio?) {
-        _uiState.update { state -> state.copy(allState = state.allState.copy(selectedStudio = studio)) }
-        loadAllItems(reset = true)
-    }
-
-    fun selectPerformer(performer: TvPerson?) {
-        _uiState.update { state -> state.copy(allState = state.allState.copy(selectedPerformer = performer)) }
-        loadAllItems(reset = true)
-    }
-
-    fun onSurpriseMeClicked() {
-        viewModelScope.launch {
-            val filters = _uiState.value.allState
-            val item = libraryRepository.getRandomItemFiltered(
-                genreIds = listOfNotNull(filters.selectedGenre?.id?.toUuidOrNull()),
-                studioIds = listOfNotNull(filters.selectedStudio?.id?.toUuidOrNull()),
-                personIds = listOfNotNull(filters.selectedPerformer?.id?.toUuidOrNull()),
-                genres = listOfNotNull(filters.selectedGenre?.name),
-                studios = listOfNotNull(filters.selectedStudio?.name),
-                performerId = filters.selectedPerformer?.id,
-                filters = buildSet {
-                    if (filters.favoritesOnly) add(ItemFilter.IS_FAVORITE)
-                    if (filters.unwatchedOnly) add(ItemFilter.IS_UNPLAYED)
-                }
-            ).getOrNull() ?: filters.items.shuffled().firstOrNull()
-            item?.let { _navEvents.emit(LibraryNavEvent.NavigateToItemDetail(it.id)) }
-        }
-    }
+    fun onSurpriseMeClicked() = allItemsTab.onSurpriseMeClicked()
 
     // --- ACTORS TAB (see ActorsTabController) ---
 
@@ -511,7 +282,8 @@ class LibraryViewModel(
         clientManager.getPersonImageUrl(person.id, maxWidth = 300)
     }
 
-    fun getChannelVideoThumbnailUrl(thumbnail: String?): String = resolveResolverUrl(thumbnail, _uiState.value.channelsState.resolverBaseUrl)
+    fun getChannelVideoThumbnailUrl(thumbnail: String?): String =
+        resolveResolverUrl(thumbnail, _uiState.value.channelsState.resolverBaseUrl)
 
     fun onMovieClicked(item: TvItem) {
         _uiState.update { state ->

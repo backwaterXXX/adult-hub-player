@@ -1,7 +1,6 @@
 package com.adulthub.tv.data.local
 
 import android.content.Context
-import androidx.annotation.StringRes
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -12,7 +11,6 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.adulthub.tv.R
 import com.adulthub.tv.data.model.AuthState
 import com.adulthub.tv.data.model.ChannelSortMode
 import com.adulthub.tv.data.network.ServiceUrl
@@ -27,44 +25,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings_prefs")
-
-enum class BufferProfile(
-    val id: String,
-    @StringRes val labelRes: Int,
-    val minBufferMs: Int,
-    val maxBufferMs: Int,
-    val playbackStartMs: Int,
-    val rebufferMs: Int
-) {
-    FAST_START("fast_start", R.string.settings_buffer_fast, 5_000, 20_000, 1_000, 2_000),
-    STANDARD("standard", R.string.settings_buffer_standard, 15_000, 50_000, 1_500, 3_000),
-    LARGE("large", R.string.settings_buffer_large, 30_000, 120_000, 2_500, 5_000);
-
-    companion object {
-        fun fromId(id: String?): BufferProfile = entries.firstOrNull { it.id == id } ?: STANDARD
-    }
-}
-
-@Serializable
-data class AppConfigExport(
-    val version: Int = 1,
-    val selectedLibraryId: String? = null,
-    val selectedLibraryName: String? = null,
-    val resolverBaseUrl: String? = null,
-    val cacheLimitMb: Int = 256,
-    val phashOnPlayback: Boolean = false,
-    val bufferProfile: String = "standard",
-    val lowRamMode: Boolean = false,
-    val seekStepSec: Int = 15,
-    val selectedHomeCategoryIds: Set<String>? = null,
-    val hiddenChannelIds: Set<String> = emptySet(),
-    val excludedTags: Set<String> = emptySet(),
-    val autoUpdateEnabled: Boolean = true
-)
 
 /** Origin of the effective Resolver address. */
 private data class ResolverBaseUrl(val url: String, val source: ResolverUrlSource)
@@ -358,35 +321,20 @@ open class SettingsDataStore(
             is ServiceUrlValidation.Invalid -> throw IllegalArgumentException(validation.reason)
         }
         require(serviceUrl.usesCleartext) { "Consent is only required for HTTP URLs" }
-        while (true) {
-            val snapshot = dataStore.data.first()
-            val oldOrigins = snapshot[KEY_APPROVED_CLEARTEXT_ORIGINS].orEmpty()
-            val currentOrigins = oldOrigins.mapNotNull { encryptedValue.decode(it) }.toSet()
-            val newOrigins = (currentOrigins + serviceUrl.origin)
-                .map { encryptedValue.encode(it) }
-                .toSet()
-            var updated = false
-            dataStore.edit { preferences ->
-                if (preferences[KEY_APPROVED_CLEARTEXT_ORIGINS].orEmpty() == oldOrigins) {
-                    preferences[KEY_APPROVED_CLEARTEXT_ORIGINS] = newOrigins
-                    updated = true
-                }
-            }
-            if (updated) {
-                approvedCleartextOriginsSnapshot.set(currentOrigins + serviceUrl.origin)
-                return
-            }
-        }
+        updateApprovedCleartextOrigins { it + serviceUrl.origin }
     }
 
     open suspend fun revokeCleartextOrigin(origin: String) {
+        updateApprovedCleartextOrigins { it - origin }
+    }
+
+    private suspend fun updateApprovedCleartextOrigins(transform: (Set<String>) -> Set<String>) {
         while (true) {
             val snapshot = dataStore.data.first()
             val oldOrigins = snapshot[KEY_APPROVED_CLEARTEXT_ORIGINS].orEmpty()
             val currentOrigins = oldOrigins.mapNotNull { encryptedValue.decode(it) }.toSet()
-            val newOrigins = (currentOrigins - origin)
-                .map { encryptedValue.encode(it) }
-                .toSet()
+            val updatedOrigins = transform(currentOrigins)
+            val newOrigins = updatedOrigins.map { encryptedValue.encode(it) }.toSet()
             var updated = false
             dataStore.edit { preferences ->
                 if (preferences[KEY_APPROVED_CLEARTEXT_ORIGINS].orEmpty() == oldOrigins) {
@@ -395,7 +343,7 @@ open class SettingsDataStore(
                 }
             }
             if (updated) {
-                approvedCleartextOriginsSnapshot.set(currentOrigins - origin)
+                approvedCleartextOriginsSnapshot.set(updatedOrigins)
                 return
             }
         }

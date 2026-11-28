@@ -182,6 +182,26 @@ class PhashCoordinator(
             ),
             accountKey
         )
+        submitJobWithRetries(
+            videoId = videoId,
+            owner = owner,
+            accountKey = accountKey,
+            resolverUrl = resolverUrl,
+            token = token,
+            durationUs = durationUs,
+            startedAt = startedAt
+        )
+    }
+
+    private suspend fun submitJobWithRetries(
+        videoId: String,
+        owner: SessionOwner?,
+        accountKey: String?,
+        resolverUrl: String,
+        token: String,
+        durationUs: Long,
+        startedAt: Long
+    ) {
         var lastHttpCode: Int? = null
         for (attempt in 0..2) {
             try {
@@ -189,74 +209,11 @@ class PhashCoordinator(
                 val response = withTimeout(15_000L) {
                     api.generatePhash(bearerHeader(token), PhashGenerationRequest(videoId = videoId, durationUs = durationUs))
                 }
-                if (!response.ok) {
-                    jobStore.remove(videoId, accountKey)
-                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_rejected_task)))
-                    return
-                }
-                val jobId = response.jobId
-                if (jobId.isNullOrBlank()) {
-                    if (response.alreadyComputed || response.state.equals("done", true)) {
-                        jobStore.save(StoredPhashJob(videoId, state = "done"), accountKey)
-                        setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
-                    } else {
-                        jobStore.remove(videoId, accountKey)
-                        setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_no_task_id)))
-                    }
-                    return
-                }
-                val state = response.state.orEmpty().lowercase()
-                val record = StoredPhashJob(
-                    videoId = videoId,
-                    jobId = jobId,
-                    state = state.ifBlank { "queued" },
-                    errorCode = response.errorCode,
-                    durationUs = durationUs,
-                    startedAt = startedAt
-                )
-                jobStore.save(record, accountKey)
-                setStatus(videoId, statusFor(record))
-                if (response.alreadyComputed || state in SUCCESS_STATES) {
-                    jobStore.save(record.copy(state = "done", errorCode = null), accountKey)
-                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
-                } else if (state in ACTIVE_STATES || state.isBlank()) {
-                    poll(videoId, jobId, owner, resolverUrl, token, startedAt, durationUs)
-                } else {
-                    setStatus(videoId, statusFor(record))
-                }
+                handleEnqueueResponse(response, videoId, owner, accountKey, resolverUrl, token, durationUs, startedAt)
                 return
             } catch (error: HttpException) {
                 lastHttpCode = error.code()
-                if (error.code() == 401 || error.code() == 403) {
-                    jobStore.remove(videoId, accountKey)
-                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_jellyfin_rejected)))
-                    Log.i(PHASH_TAG, "enqueue request failed (HTTP ${error.code()})")
-                    return
-                }
-                if (!isRetryable(error.code())) {
-                    if (error.code() == 409) {
-                        jobStore.save(
-                            StoredPhashJob(
-                                videoId = videoId,
-                                state = "failed",
-                                errorCode = "terminal_job",
-                                durationUs = durationUs
-                            ),
-                            accountKey
-                        )
-                    } else {
-                        jobStore.remove(videoId, accountKey)
-                    }
-                    val message = if (error.code() == 409) {
-                        context.getString(R.string.phash_earlier_task_failed)
-                    } else {
-                        context.getString(R.string.phash_rejected_http, error.code())
-                    }
-                    setStatus(videoId, PhashUiStatus(message, terminal = error.code() == 409))
-                    Log.i(PHASH_TAG, "enqueue request failed (HTTP ${error.code()})")
-                    return
-                }
-                Log.i(PHASH_TAG, "enqueue request failed (HTTP ${error.code()})")
+                if (!handleEnqueueHttpError(error, videoId, accountKey, durationUs)) return
             } catch (_: TimeoutCancellationException) {
                 Log.i(PHASH_TAG, "enqueue request timed out")
             } catch (cancelled: CancellationException) {
@@ -278,6 +235,89 @@ class PhashCoordinator(
                 }
             )
         )
+    }
+
+    private suspend fun handleEnqueueResponse(
+        response: com.adulthub.tv.data.resolver.PhashGenerationResponse,
+        videoId: String,
+        owner: SessionOwner?,
+        accountKey: String?,
+        resolverUrl: String,
+        token: String,
+        durationUs: Long,
+        startedAt: Long
+    ) {
+        if (!response.ok) {
+            jobStore.remove(videoId, accountKey)
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_rejected_task)))
+            return
+        }
+        val jobId = response.jobId
+        if (jobId.isNullOrBlank()) {
+            if (response.alreadyComputed || response.state.equals("done", true)) {
+                jobStore.save(StoredPhashJob(videoId, state = "done"), accountKey)
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
+            } else {
+                jobStore.remove(videoId, accountKey)
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_no_task_id)))
+            }
+            return
+        }
+        val state = response.state.orEmpty().lowercase()
+        val record = StoredPhashJob(
+            videoId = videoId,
+            jobId = jobId,
+            state = state.ifBlank { "queued" },
+            errorCode = response.errorCode,
+            durationUs = durationUs,
+            startedAt = startedAt
+        )
+        jobStore.save(record, accountKey)
+        setStatus(videoId, statusFor(record))
+        if (response.alreadyComputed || state in SUCCESS_STATES) {
+            jobStore.save(record.copy(state = "done", errorCode = null), accountKey)
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
+        } else if (state in ACTIVE_STATES || state.isBlank()) {
+            poll(videoId, jobId, owner, resolverUrl, token, startedAt, durationUs)
+        }
+    }
+
+    private suspend fun handleEnqueueHttpError(
+        error: HttpException,
+        videoId: String,
+        accountKey: String?,
+        durationUs: Long
+    ): Boolean {
+        val code = error.code()
+        Log.i(PHASH_TAG, "enqueue request failed (HTTP $code)")
+        if (code == 401 || code == 403) {
+            jobStore.remove(videoId, accountKey)
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_jellyfin_rejected)))
+            return false
+        }
+        if (!isRetryable(code)) {
+            if (code == 409) {
+                jobStore.save(
+                    StoredPhashJob(
+                        videoId = videoId,
+                        state = "failed",
+                        errorCode = "terminal_job",
+                        durationUs = durationUs
+                    ),
+                    accountKey
+                )
+            } else {
+                jobStore.remove(videoId, accountKey)
+            }
+            val message = if (code == 409) {
+                context.getString(R.string.phash_earlier_task_failed)
+            } else {
+                context.getString(R.string.phash_rejected_http, code)
+            }
+            setStatus(videoId, PhashUiStatus(message, terminal = code == 409))
+            return false
+        }
+        return true
     }
 
     /**
@@ -323,85 +363,100 @@ class PhashCoordinator(
                 setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_resolver_changed)))
                 return
             }
-            try {
-                polls += 1
-                val api = apiClient.create(settingsDataStore.requireAllowedServiceUrl(resolverUrl).normalized)
-                val response = withTimeout(15_000L) { api.getPhashJob(bearerHeader(token), jobId) }
-                val job = response.job
-                if (!response.ok || job == null || job.id != jobId || job.videoId != videoId) {
-                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_invalid_status)))
-                    return
-                }
-                val profile = job.decoderProfile
-                if (profile != null && profile !in SUPPORTED_DECODER_PROFILES) {
-                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_unsupported_decoder)))
-                    return
-                }
-                val state = job.state.lowercase()
-                val record = StoredPhashJob(
-                    videoId = videoId,
-                    jobId = jobId,
-                    state = state,
-                    errorCode = job.errorCode,
-                    durationUs = durationUs,
-                    startedAt = startedAtMs
-                )
-                jobStore.save(record, accountKey)
-                when (state) {
-                    in SUCCESS_STATES -> {
-                        setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
-                        return
-                    }
+            polls += 1
+            val nextBackoff = pollOnce(videoId, jobId, accountKey, resolverUrl, token, startedAtMs, durationUs, backoffMs)
+                ?: return
+            backoffMs = nextBackoff
+        }
+    }
 
-                    "failed", "cancelled" -> {
-                        setStatus(videoId, statusFor(record))
-                        return
-                    }
-
-                    in ACTIVE_STATES -> {
-                        setStatus(videoId, statusFor(record))
-                        backoffMs = STATUS_POLL_INTERVAL_MS
-                    }
-
-                    else -> {
-                        setStatus(
-                            videoId,
-                            PhashUiStatus(
-                                context.getString(R.string.phash_unsupported_state, state),
-                                terminal = true
-                            )
-                        )
-                        return
-                    }
-                }
-            } catch (_: TimeoutCancellationException) {
-                Log.i(PHASH_TAG, "status request timed out; retrying")
-                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
-                backoffMs = (backoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: HttpException) {
-                if (error.code() == 401 || error.code() == 403) {
-                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_jellyfin_rejected_again)))
-                    return
-                }
-                if (error.code() == 404) {
-                    jobStore.remove(videoId, accountKey)
-                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_task_gone)))
-                    return
-                }
-                if (!isRetryable(error.code())) {
-                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_check_failed_http, error.code())))
-                    return
-                }
-                Log.i(PHASH_TAG, "status request failed (HTTP ${error.code()}); retrying")
-                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
-                backoffMs = (backoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
-            } catch (error: Exception) {
-                Log.i(PHASH_TAG, "status request failed (${error.javaClass.simpleName}); retrying")
-                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
-                backoffMs = (backoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
+    private suspend fun pollOnce(
+        videoId: String,
+        jobId: String,
+        accountKey: String?,
+        resolverUrl: String,
+        token: String,
+        startedAtMs: Long,
+        durationUs: Long?,
+        currentBackoffMs: Long
+    ): Long? {
+        return try {
+            val api = apiClient.create(settingsDataStore.requireAllowedServiceUrl(resolverUrl).normalized)
+            val response = withTimeout(15_000L) { api.getPhashJob(bearerHeader(token), jobId) }
+            val job = response.job
+            if (!response.ok || job == null || job.id != jobId || job.videoId != videoId) {
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_invalid_status)))
+                return null
             }
+            val profile = job.decoderProfile
+            if (profile != null && profile !in SUPPORTED_DECODER_PROFILES) {
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_unsupported_decoder)))
+                return null
+            }
+            val state = job.state.lowercase()
+            val record = StoredPhashJob(
+                videoId = videoId,
+                jobId = jobId,
+                state = state,
+                errorCode = job.errorCode,
+                durationUs = durationUs,
+                startedAt = startedAtMs
+            )
+            jobStore.save(record, accountKey)
+            when (state) {
+                in SUCCESS_STATES -> {
+                    setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
+                    null
+                }
+
+                "failed", "cancelled" -> {
+                    setStatus(videoId, statusFor(record))
+                    null
+                }
+
+                in ACTIVE_STATES -> {
+                    setStatus(videoId, statusFor(record))
+                    STATUS_POLL_INTERVAL_MS
+                }
+
+                else -> {
+                    setStatus(
+                        videoId,
+                        PhashUiStatus(
+                            context.getString(R.string.phash_unsupported_state, state),
+                            terminal = true
+                        )
+                    )
+                    null
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            Log.i(PHASH_TAG, "status request timed out; retrying")
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
+            (currentBackoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: HttpException) {
+            if (error.code() == 401 || error.code() == 403) {
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_jellyfin_rejected_again)))
+                return null
+            }
+            if (error.code() == 404) {
+                jobStore.remove(videoId, accountKey)
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_task_gone)))
+                return null
+            }
+            if (!isRetryable(error.code())) {
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_check_failed_http, error.code())))
+                return null
+            }
+            Log.i(PHASH_TAG, "status request failed (HTTP ${error.code()}); retrying")
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
+            (currentBackoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
+        } catch (error: Exception) {
+            Log.i(PHASH_TAG, "status request failed (${error.javaClass.simpleName}); retrying")
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
+            (currentBackoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
         }
     }
 

@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -147,181 +148,196 @@ fun AppNavigation(
             startDestination = Screen.Splash.route,
             modifier = Modifier.fillMaxSize()
         ) {
-            composable(Screen.Splash.route) {
-                SplashScreen()
-            }
-            composable(Screen.Server.route) {
-                ServerScreen(viewModel = authViewModel)
-            }
-            composable(Screen.Login.route) {
-                LoginScreen(
-                    viewModel = authViewModel,
-                    onBackToServer = { navController.popBackStack() }
-                )
-            }
-            composable(Screen.QuickConnect.route) {
-                QuickConnectScreen(
-                    viewModel = authViewModel,
-                    onBack = { navController.popBackStack() }
-                )
-            }
-            composable(Screen.LibrarySelect.route) {
-                LibrarySelectScreen(viewModel = authViewModel)
-            }
-            composable(Screen.Home.route) { backStackEntry ->
-                HomeScreen(
-                    isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
-                    onNavigateToItemDetail = { itemId ->
-                        navController.navigateToItemDetail(itemId)
-                    },
-                    onNavigateToPersonDetail = { personId, personName ->
-                        navController.navigateSingleTop(Screen.PersonDetail.createRoute(personId, personName))
-                    },
-                    onNavigateToPlayer = { playItemId ->
-                        navController.navigateSingleTop(Screen.Player.createRoute(playItemId))
-                    },
-                    onNavigateToLibrary = {
-                        navController.navigateSingleTop(Screen.Library.createRoute())
-                    },
-                    onNavigateToSearch = {
-                        navController.navigateSingleTop(Screen.Search.createRoute())
-                    },
-                    onNavigateToSettings = {
-                        navController.navigateSingleTop(Screen.Settings.route)
-                    },
-                    onNavigateToLibraryCategory = { categoryId ->
-                        navController.navigateSingleTop(Screen.Library.createRoute(categoryId))
-                    }
-                )
-            }
-            composable(
-                route = Screen.ItemDetail.route,
-                arguments = listOf(navArgument("itemId") { type = NavType.StringType })
-            ) { backStackEntry ->
-                val itemId = backStackEntry.arguments?.getString("itemId").orEmpty()
-                com.adulthub.tv.ui.detail.ItemDetailScreen(
-                    itemId = itemId,
-                    isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
-                    onNavigateBack = { navController.popBackStack() },
-                    onNavigateToPlayer = { playItemId, resume ->
-                        navController.navigateSingleTop(Screen.Player.createRoute(playItemId, resume))
-                    },
-                    onNavigateToItemDetail = { nextItemId ->
-                        navController.navigateToItemDetail(nextItemId)
-                    },
-                    onNavigateToPersonDetail = { personId, personName ->
-                        navController.navigateSingleTop(Screen.PersonDetail.createRoute(personId, personName))
-                    },
-                    onNavigateToSearch = { query ->
-                        navController.navigateSingleTop(Screen.Search.createRoute(query))
-                    }
-                )
-            }
-            composable(
-                route = Screen.PersonDetail.route,
-                arguments = listOf(
-                    navArgument("personId") { type = NavType.StringType },
-                    navArgument("personName") { type = NavType.StringType }
-                )
-            ) { backStackEntry ->
-                val personId = backStackEntry.arguments?.getString("personId").orEmpty()
-                val personName = backStackEntry.arguments?.getString("personName").orEmpty()
-                com.adulthub.tv.ui.person.PersonDetailScreen(
-                    personId = personId,
-                    personName = personName,
-                    isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
-                    onNavigateBack = { navController.popBackStack() },
-                    onNavigateToItemDetail = { nextItemId ->
-                        navController.navigateToItemDetail(nextItemId, returnToPreviousDetail = true)
-                    }
-                )
-            }
-            composable(
-                route = Screen.Player.route,
-                arguments = listOf(
-                    navArgument("itemId") { type = NavType.StringType },
-                    navArgument("resume") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    }
-                )
-            ) { backStackEntry ->
-                val itemId = backStackEntry.arguments?.getString("itemId").orEmpty()
-                val resume = backStackEntry.arguments?.getString("resume")?.toBooleanStrictOrNull()
-                com.adulthub.tv.ui.player.PlayerScreen(
-                    itemId = itemId,
-                    resume = resume,
-                    onBack = { navController.popBackStack() }
-                )
-            }
-            composable(
-                route = Screen.Library.route,
-                arguments = listOf(
-                    navArgument("categoryId") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    }
-                )
-            ) { backStackEntry ->
-                com.adulthub.tv.ui.library.LibraryScreen(
-                    initialCategoryId = backStackEntry.arguments?.getString("categoryId"),
-                    isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
-                    onNavigateBack = { navController.popBackStack() },
-                    onNavigateToItemDetail = { itemId ->
-                        navController.navigateToItemDetail(itemId)
-                    },
-                    onNavigateToPersonDetail = { personId, personName ->
-                        navController.navigateSingleTop(Screen.PersonDetail.createRoute(personId, personName))
-                    },
-                    onNavigateToPlayer = { playItemId ->
-                        navController.navigateSingleTop(Screen.Player.createRoute(playItemId))
-                    }
-                )
-            }
-            composable(
-                route = Screen.Search.route,
-                arguments = listOf(
-                    navArgument("query") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    }
-                )
-            ) { backStackEntry ->
-                val query = backStackEntry.arguments?.getString("query")
-                com.adulthub.tv.ui.search.SearchScreen(
-                    initialQuery = query,
-                    isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
-                    onNavigateBack = { navController.popBackStack() },
-                    onNavigateToItemDetail = { itemId ->
-                        navController.navigateToItemDetail(itemId)
-                    },
-                    onNavigateToPersonDetail = { personId, personName ->
-                        navController.navigateSingleTop(Screen.PersonDetail.createRoute(personId, personName))
-                    },
-                    onNavigateToPlayer = { itemId ->
-                        navController.navigateSingleTop(Screen.Player.createRoute(itemId))
-                    }
-                )
-            }
-            composable(Screen.Settings.route) {
-                com.adulthub.tv.ui.settings.SettingsScreen(
-                    onNavigateBack = { navController.popBackStack() },
-                    onSignOut = {
-                        navController.navigate(Screen.Server.route) {
-                            popUpTo(0) { inclusive = true }
-                            launchSingleTop = true
-                        }
-                    }
-                )
-            }
+            authGraph(navController = navController, authViewModel = authViewModel)
+            browseGraph(navController = navController)
+            playerGraph(navController = navController)
         }
 
         TvExitPrompt(
             navController = navController,
             modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+}
+
+private fun NavGraphBuilder.authGraph(
+    navController: NavHostController,
+    authViewModel: AuthViewModel
+) {
+    composable(Screen.Splash.route) {
+        SplashScreen()
+    }
+    composable(Screen.Server.route) {
+        ServerScreen(viewModel = authViewModel)
+    }
+    composable(Screen.Login.route) {
+        LoginScreen(
+            viewModel = authViewModel,
+            onBackToServer = { navController.popBackStack() }
+        )
+    }
+    composable(Screen.QuickConnect.route) {
+        QuickConnectScreen(
+            viewModel = authViewModel,
+            onBack = { navController.popBackStack() }
+        )
+    }
+    composable(Screen.LibrarySelect.route) {
+        LibrarySelectScreen(viewModel = authViewModel)
+    }
+}
+
+private fun NavGraphBuilder.browseGraph(navController: NavHostController) {
+    composable(Screen.Home.route) { backStackEntry ->
+        HomeScreen(
+            isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
+            onNavigateToItemDetail = { itemId ->
+                navController.navigateToItemDetail(itemId)
+            },
+            onNavigateToPersonDetail = { personId, personName ->
+                navController.navigateSingleTop(Screen.PersonDetail.createRoute(personId, personName))
+            },
+            onNavigateToPlayer = { playItemId ->
+                navController.navigateSingleTop(Screen.Player.createRoute(playItemId))
+            },
+            onNavigateToLibrary = {
+                navController.navigateSingleTop(Screen.Library.createRoute())
+            },
+            onNavigateToSearch = {
+                navController.navigateSingleTop(Screen.Search.createRoute())
+            },
+            onNavigateToSettings = {
+                navController.navigateSingleTop(Screen.Settings.route)
+            },
+            onNavigateToLibraryCategory = { categoryId ->
+                navController.navigateSingleTop(Screen.Library.createRoute(categoryId))
+            }
+        )
+    }
+    composable(
+        route = Screen.ItemDetail.route,
+        arguments = listOf(navArgument("itemId") { type = NavType.StringType })
+    ) { backStackEntry ->
+        val itemId = backStackEntry.arguments?.getString("itemId").orEmpty()
+        com.adulthub.tv.ui.detail.ItemDetailScreen(
+            itemId = itemId,
+            isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
+            onNavigateBack = { navController.popBackStack() },
+            onNavigateToPlayer = { playItemId, resume ->
+                navController.navigateSingleTop(Screen.Player.createRoute(playItemId, resume))
+            },
+            onNavigateToItemDetail = { nextItemId ->
+                navController.navigateToItemDetail(nextItemId)
+            },
+            onNavigateToPersonDetail = { personId, personName ->
+                navController.navigateSingleTop(Screen.PersonDetail.createRoute(personId, personName))
+            },
+            onNavigateToSearch = { query ->
+                navController.navigateSingleTop(Screen.Search.createRoute(query))
+            }
+        )
+    }
+    composable(
+        route = Screen.PersonDetail.route,
+        arguments = listOf(
+            navArgument("personId") { type = NavType.StringType },
+            navArgument("personName") { type = NavType.StringType }
+        )
+    ) { backStackEntry ->
+        val personId = backStackEntry.arguments?.getString("personId").orEmpty()
+        val personName = backStackEntry.arguments?.getString("personName").orEmpty()
+        com.adulthub.tv.ui.person.PersonDetailScreen(
+            personId = personId,
+            personName = personName,
+            isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
+            onNavigateBack = { navController.popBackStack() },
+            onNavigateToItemDetail = { nextItemId ->
+                navController.navigateToItemDetail(nextItemId, returnToPreviousDetail = true)
+            }
+        )
+    }
+    composable(
+        route = Screen.Library.route,
+        arguments = listOf(
+            navArgument("categoryId") {
+                type = NavType.StringType
+                nullable = true
+                defaultValue = null
+            }
+        )
+    ) { backStackEntry ->
+        com.adulthub.tv.ui.library.LibraryScreen(
+            initialCategoryId = backStackEntry.arguments?.getString("categoryId"),
+            isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
+            onNavigateBack = { navController.popBackStack() },
+            onNavigateToItemDetail = { itemId ->
+                navController.navigateToItemDetail(itemId)
+            },
+            onNavigateToPersonDetail = { personId, personName ->
+                navController.navigateSingleTop(Screen.PersonDetail.createRoute(personId, personName))
+            },
+            onNavigateToPlayer = { playItemId ->
+                navController.navigateSingleTop(Screen.Player.createRoute(playItemId))
+            }
+        )
+    }
+    composable(
+        route = Screen.Search.route,
+        arguments = listOf(
+            navArgument("query") {
+                type = NavType.StringType
+                nullable = true
+                defaultValue = null
+            }
+        )
+    ) { backStackEntry ->
+        val query = backStackEntry.arguments?.getString("query")
+        com.adulthub.tv.ui.search.SearchScreen(
+            initialQuery = query,
+            isCurrentDestination = rememberIsCurrentDestination(navController, backStackEntry),
+            onNavigateBack = { navController.popBackStack() },
+            onNavigateToItemDetail = { itemId ->
+                navController.navigateToItemDetail(itemId)
+            },
+            onNavigateToPersonDetail = { personId, personName ->
+                navController.navigateSingleTop(Screen.PersonDetail.createRoute(personId, personName))
+            },
+            onNavigateToPlayer = { itemId ->
+                navController.navigateSingleTop(Screen.Player.createRoute(itemId))
+            }
+        )
+    }
+    composable(Screen.Settings.route) {
+        com.adulthub.tv.ui.settings.SettingsScreen(
+            onNavigateBack = { navController.popBackStack() },
+            onSignOut = {
+                navController.navigate(Screen.Server.route) {
+                    popUpTo(0) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+        )
+    }
+}
+
+private fun NavGraphBuilder.playerGraph(navController: NavHostController) {
+    composable(
+        route = Screen.Player.route,
+        arguments = listOf(
+            navArgument("itemId") { type = NavType.StringType },
+            navArgument("resume") {
+                type = NavType.StringType
+                nullable = true
+                defaultValue = null
+            }
+        )
+    ) { backStackEntry ->
+        val itemId = backStackEntry.arguments?.getString("itemId").orEmpty()
+        val resume = backStackEntry.arguments?.getString("resume")?.toBooleanStrictOrNull()
+        com.adulthub.tv.ui.player.PlayerScreen(
+            itemId = itemId,
+            resume = resume,
+            onBack = { navController.popBackStack() }
         )
     }
 }
