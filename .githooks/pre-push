@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+has_updates=false
+release_tags=()
+
+while read -r local_ref local_sha _remote_ref _remote_sha; do
+    [[ -z "${local_ref:-}" ]] && continue
+    if [[ "$local_sha" == "$ZERO_SHA" ]]; then
+        continue
+    fi
+    has_updates=true
+    if [[ "$local_ref" =~ ^refs/tags/(v.*-tv)$ ]]; then
+        release_tags+=("${BASH_REMATCH[1]}")
+    fi
+done
+
+if [[ "$has_updates" == false ]]; then
+    exit 0
+fi
+
+args=()
+for tag in "${release_tags[@]}"; do
+    args+=(--release-tag "$tag")
+done
+
+exec "$ROOT_DIR/scripts/pre_push_check.sh" "${args[@]}"

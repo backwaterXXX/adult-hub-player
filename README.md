@@ -197,14 +197,26 @@ Push a version tag matching `v<versionName>-tv` (for example, `v0.1.70-tv`) to r
 
 ### Running Tests & Linting
 ```sh
+# Run formatting and static analysis gates (same as CI)
+./gradlew ktlintCheck detekt
+
 # Run unit tests
 ./gradlew testTvDebugUnitTest testMobileDebugUnitTest
 
 # Run Android Lint static analysis
 ./gradlew lintTvDebug lintMobileDebug lintTvRelease lintMobileRelease
 
+# Run the full local pre-push / pre-release check script
+./scripts/pre_push_check.sh
+./scripts/pre_push_check.sh --full
+
 # Run the instrumented tests on a connected device or emulator
 ./gradlew connectedTvDebugAndroidTest connectedMobileDebugAndroidTest
+```
+
+To run the pre-push checks automatically before every `git push` (and the full CI suite + tag/version validation when pushing `v*-tv` release tags), enable the repository hook path once per clone:
+```sh
+git config core.hooksPath .githooks
 ```
 
 ### Architecture & Tech Stack
