@@ -422,6 +422,7 @@ private fun PlayerTransportControlsRow(
                 icon = Icons.Rounded.HighQuality,
                 contentDescription = when {
                     isQualitySwitching -> stringResource(R.string.player_cd_quality_changing)
+
                     else -> stringResource(
                         R.string.player_cd_quality,
                         selectedOption?.label ?: stringResource(R.string.player_quality_original)

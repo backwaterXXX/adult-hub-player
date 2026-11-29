@@ -212,6 +212,9 @@ Push a version tag matching `v<versionName>-tv` (for example, `v0.1.70-tv`) to r
 
 # Run the instrumented tests on a connected device or emulator
 ./gradlew connectedTvDebugAndroidTest connectedMobileDebugAndroidTest
+
+# Generate unit-test coverage (Kover; HTML + JaCoCo-compatible XML)
+./gradlew koverHtmlReportTvDebug koverHtmlReportMobileDebug
 ```
 
 To run the pre-push checks automatically before every `git push` (and the full CI suite + tag/version validation when pushing `v*-tv` release tags), enable the repository hook path once per clone:
@@ -226,7 +229,7 @@ git config core.hooksPath .githooks
 - **Dependency Injection**: Koin (`io.insert-koin:koin-androidx-compose`)
 - **Networking**: Retrofit 3 + OkHttp 5 + Kotlinx Serialization
 - **Storage**: Jetpack DataStore Preferences + Android KeyStore crypto
-- **Image Loading**: Coil Compose
+- **Image Loading**: Coil 3 (Compose + OkHttp network fetcher)
 
 </details>
 

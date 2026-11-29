@@ -50,6 +50,7 @@ import com.adulthub.tv.data.model.QualityTier
 import com.adulthub.tv.ui.components.LoadingIndicator
 import com.adulthub.tv.ui.components.TvPrimaryButton
 import com.adulthub.tv.ui.components.TvSecondaryButton
+import com.adulthub.tv.ui.components.rememberTvInlineEditState
 import com.adulthub.tv.ui.theme.CardSurface
 import com.adulthub.tv.ui.theme.NeonPink
 import com.adulthub.tv.ui.theme.SurfaceDark
@@ -224,13 +225,8 @@ internal fun CatalogFilterDialog(
     val searchFocus = remember(title) { FocusRequester() }
     val searchInteraction = remember(title) { MutableInteractionSource() }
     val isSearchFocused by searchInteraction.collectIsFocusedAsState()
-    var isSearchEditing by remember(title) { mutableStateOf(false) }
-    var searchEditorHadFocus by remember(title) { mutableStateOf(false) }
-    val searchEditFocus = remember(title) { FocusRequester() }
+    val editState = rememberTvInlineEditState(title)
     LaunchedEffect(title) { runCatching { searchFocus.requestFocus() } }
-    LaunchedEffect(isSearchEditing) {
-        if (isSearchEditing) runCatching { searchEditFocus.requestFocus() }
-    }
     val filteredOptions = remember(options, query) {
         options.filter { it.name.contains(query, ignoreCase = true) }
     }
@@ -257,7 +253,7 @@ internal fun CatalogFilterDialog(
                     )
                     .padding(horizontal = 14.dp, vertical = 12.dp)
                     .then(
-                        if (isSearchEditing) {
+                        if (editState.isEditing) {
                             Modifier
                         } else {
                             Modifier
@@ -265,15 +261,12 @@ internal fun CatalogFilterDialog(
                                 .clickable(
                                     interactionSource = searchInteraction,
                                     indication = null,
-                                    onClick = {
-                                        searchEditorHadFocus = false
-                                        isSearchEditing = true
-                                    }
+                                    onClick = editState::startEditing
                                 )
                         }
                     )
             ) {
-                if (isSearchEditing) {
+                if (editState.isEditing) {
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
@@ -282,15 +275,8 @@ internal fun CatalogFilterDialog(
                         interactionSource = searchInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusRequester(searchEditFocus)
-                            .onFocusChanged {
-                                if (it.isFocused) {
-                                    searchEditorHadFocus = true
-                                } else if (searchEditorHadFocus) {
-                                    searchEditorHadFocus = false
-                                    isSearchEditing = false
-                                }
-                            },
+                            .focusRequester(editState.editFocusRequester)
+                            .onFocusChanged { editState.onEditorFocusChanged(it.isFocused) },
                         decorationBox = { inner ->
                             if (query.isEmpty()) {
                                 Text(filterListHint, color = Color.White.copy(alpha = 0.45f), fontSize = 16.sp)

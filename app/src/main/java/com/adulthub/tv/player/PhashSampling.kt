@@ -11,6 +11,7 @@ import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.StoredPhashJob
 import com.adulthub.tv.data.model.AuthState
 import com.adulthub.tv.data.model.TvItem
+import com.adulthub.tv.data.resolver.PhashGenerationDto
 import com.adulthub.tv.data.resolver.PhashGenerationRequest
 import com.adulthub.tv.data.resolver.ResolverApiClient
 import com.adulthub.tv.diagnostics.AppLog as Log
@@ -238,7 +239,7 @@ class PhashCoordinator(
     }
 
     private suspend fun handleEnqueueResponse(
-        response: com.adulthub.tv.data.resolver.PhashGenerationResponse,
+        response: PhashGenerationDto,
         videoId: String,
         owner: SessionOwner?,
         accountKey: String?,

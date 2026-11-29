@@ -51,7 +51,6 @@ import com.adulthub.tv.ui.library.AllItemsTabState
 import com.adulthub.tv.ui.library.ChannelsTabState
 import com.adulthub.tv.ui.library.LibraryTab
 import com.adulthub.tv.ui.library.LibraryViewModel
-import com.adulthub.tv.ui.library.toggled
 import com.adulthub.tv.ui.theme.NeonPink
 
 @Composable
@@ -121,11 +120,28 @@ private fun MobileAllItemsTab(
             DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                 listOf("DateCreated" to R.string.mobile_sort_newest, "SortName" to R.string.mobile_sort_title, "Runtime" to R.string.library_sort_by_duration).forEach { (key, label) ->
                     DropdownMenuItem(text = { Text(stringResource(label)) }, onClick = {
-                        vm.setSort(key, SortOrder.DESCENDING)
+                        vm.setSort(key, allState.sortOrder)
                         sortMenu = false
                     })
                 }
             }
+        }
+        TextButton(
+            onClick = {
+                val nextOrder = if (allState.sortOrder == SortOrder.DESCENDING) {
+                    SortOrder.ASCENDING
+                } else {
+                    SortOrder.DESCENDING
+                }
+                vm.setSort(allState.sortBy, nextOrder)
+            }
+        ) {
+            val orderLabel = if (allState.sortOrder == SortOrder.DESCENDING) {
+                R.string.library_sort_order_desc
+            } else {
+                R.string.library_sort_order_asc
+            }
+            Text(stringResource(orderLabel))
         }
         MobileTaxonomyFilterMenus(
             tabState = allState,
@@ -144,7 +160,7 @@ private fun MobileAllItemsTab(
     }
     LazyVerticalGrid(columns = GridCells.Adaptive(minSize = 142.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp)) {
         items(allState.items, key = { it.id }) { item ->
-            MobileMediaPosterCard(item.title, vm.getItemImageUrl(item)) {
+            MobileMediaPosterCard(item.title, vm.getItemImageUrl(item), itemId = item.id, providerVideoId = item.providerVideoId) {
                 if (item.providerVideoId != null) onPlay(item.id) else onItem(item.id)
             }
         }
@@ -196,7 +212,7 @@ private fun MobileRandomTab(
     }
     LazyVerticalGrid(columns = GridCells.Adaptive(minSize = 142.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp)) {
         items(randomState.items, key = { it.id }) { item ->
-            MobileMediaPosterCard(item.title, vm.getItemImageUrl(item)) {
+            MobileMediaPosterCard(item.title, vm.getItemImageUrl(item), itemId = item.id, providerVideoId = item.providerVideoId) {
                 if (item.providerVideoId != null) onPlay(item.id) else onItem(item.id)
             }
         }
@@ -218,7 +234,7 @@ private fun MobileCategoriesTab(
             if (categoriesState.isLoadingCategoryMovies) LinearProgressIndicator(Modifier.fillMaxWidth())
             MobileError(categoriesState.categoryMoviesError ?: categoriesState.errorMessage)
             LazyVerticalGrid(columns = GridCells.Adaptive(minSize = 142.dp), modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(categoriesState.categoryMovies, key = { it.id }) { item -> MobileMediaPosterCard(item.title, vm.getItemImageUrl(item)) { onItem(item.id) } }
+                items(categoriesState.categoryMovies, key = { it.id }) { item -> MobileMediaPosterCard(item.title, vm.getItemImageUrl(item), itemId = item.id, providerVideoId = item.providerVideoId) { onItem(item.id) } }
                 item { if (categoriesState.hasMoreCategoryMovies) TextButton(onClick = vm::loadMoreCategoryMovies) { Text(stringResource(R.string.mobile_load_more)) } }
             }
         }
@@ -270,7 +286,7 @@ private fun MobileStudiosTab(
             if (studiosState.isLoadingStudioMovies) LinearProgressIndicator(Modifier.fillMaxWidth())
             MobileError(studiosState.studioMoviesError ?: studiosState.errorMessage)
             LazyVerticalGrid(columns = GridCells.Adaptive(minSize = 142.dp), modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(studiosState.studioMovies, key = { it.id }) { item -> MobileMediaPosterCard(item.title, vm.getItemImageUrl(item)) { onItem(item.id) } }
+                items(studiosState.studioMovies, key = { it.id }) { item -> MobileMediaPosterCard(item.title, vm.getItemImageUrl(item), itemId = item.id, providerVideoId = item.providerVideoId) { onItem(item.id) } }
                 item { if (studiosState.hasMoreStudioMovies) TextButton(onClick = vm::loadMoreStudioMovies) { Text(stringResource(R.string.mobile_load_more)) } }
             }
         }
@@ -324,7 +340,7 @@ private fun MobileChannelsTab(
             }
             LazyVerticalGrid(columns = GridCells.Adaptive(minSize = 142.dp), modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(channelsState.channelVideos, key = { it.id }) { video ->
-                    MobileMediaPosterCard(video.title, vm.getChannelVideoThumbnailUrl(video.thumbnail)) { onPlay(video.providerVideoId.ifBlank { video.id }) }
+                    MobileMediaPosterCard(video.title, vm.getChannelVideoThumbnailUrl(video.thumbnail), itemId = video.id, providerVideoId = video.providerVideoId.takeIf { it.isNotBlank() }) { onPlay(video.providerVideoId.ifBlank { video.id }) }
                 }
                 item { if (channelsState.hasMoreVideos) TextButton(onClick = vm::loadMoreChannelVideos) { Text(stringResource(R.string.mobile_load_more)) } }
             }

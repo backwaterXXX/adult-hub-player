@@ -561,8 +561,7 @@ class PlayerManager(
      * Without a provider the previous address is used again, because some streams
      * stay valid and the retry only has to restart the transfer.
      */
-    private suspend fun resolveStreamUrlForRetry(request: PlaybackRequest, positionMs: Long): String? =
-        resolveRetryStreamUrl(streamUrlProvider, request.itemId, positionMs, request.streamUrl)
+    private suspend fun resolveStreamUrlForRetry(request: PlaybackRequest, positionMs: Long): String? = resolveRetryStreamUrl(streamUrlProvider, request.itemId, positionMs, request.streamUrl)
 
     private fun isTransient(error: PlaybackException): Boolean {
         if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||

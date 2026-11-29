@@ -44,8 +44,11 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import coil3.asDrawable
+import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
@@ -104,7 +107,13 @@ internal fun ItemDetailHeroBackdrop(
                 ImageRequest.Builder(context).data(url).apply {
                     clientManager.currentAccessToken
                         ?.takeIf { it.isNotBlank() }
-                        ?.let { addHeader("Authorization", "Bearer $it") }
+                        ?.let {
+                            httpHeaders(
+                                NetworkHeaders.Builder()
+                                    .set("Authorization", "Bearer $it")
+                                    .build()
+                            )
+                        }
                 }.build()
             }
         }
@@ -116,7 +125,7 @@ internal fun ItemDetailHeroBackdrop(
                 modifier = Modifier.fillMaxSize(),
                 onSuccess = { result ->
                     if (!usePhashBackdrop && backdropUrl.isNotBlank()) {
-                        usePhashBackdrop = isPoorThumbnail(result.result.drawable)
+                        usePhashBackdrop = isPoorThumbnail(result.result.image.asDrawable(context.resources))
                     }
                 },
                 onError = {
@@ -189,23 +198,21 @@ internal fun ItemDetailHeroBackdrop(
     }
 }
 
-private fun buildItemMetaLine(item: TvItem, durationText: String): String {
-    return buildString {
-        item.year?.let { append("$it") }
-        if (durationText.isNotBlank()) {
-            if (isNotEmpty()) append(" • ")
-            append(durationText)
-        }
-        val studio = item.studios.firstOrNull()
-        if (!studio.isNullOrBlank()) {
-            if (isNotEmpty()) append(" • ")
-            append(studio)
-        }
-        val channelName = item.channelName
-        if (!channelName.isNullOrBlank() && !channelName.equals(studio, ignoreCase = true)) {
-            if (isNotEmpty()) append(" • ")
-            append(channelName)
-        }
+private fun buildItemMetaLine(item: TvItem, durationText: String): String = buildString {
+    item.year?.let { append("$it") }
+    if (durationText.isNotBlank()) {
+        if (isNotEmpty()) append(" • ")
+        append(durationText)
+    }
+    val studio = item.studios.firstOrNull()
+    if (!studio.isNullOrBlank()) {
+        if (isNotEmpty()) append(" • ")
+        append(studio)
+    }
+    val channelName = item.channelName
+    if (!channelName.isNullOrBlank() && !channelName.equals(studio, ignoreCase = true)) {
+        if (isNotEmpty()) append(" • ")
+        append(channelName)
     }
 }
 

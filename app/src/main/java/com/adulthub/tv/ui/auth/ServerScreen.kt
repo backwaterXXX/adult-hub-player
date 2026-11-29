@@ -28,7 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.adulthub.tv.R
-import com.adulthub.tv.data.model.DiscoveredServer
+import com.adulthub.tv.data.model.ServerInfo
 import com.adulthub.tv.ui.components.CleartextHttpConsentDialog
 import com.adulthub.tv.ui.components.ErrorMessage
 import com.adulthub.tv.ui.components.LoadingIndicator
@@ -175,7 +175,7 @@ private fun ServerConnectionForm(
 
 @Composable
 private fun DiscoveredServerRow(
-    server: DiscoveredServer,
+    server: ServerInfo,
     onConnect: () -> Unit
 ) {
     Row(

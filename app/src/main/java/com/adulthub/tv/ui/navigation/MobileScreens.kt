@@ -46,10 +46,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import com.adulthub.tv.R
 import com.adulthub.tv.ui.auth.AuthViewModel
+import com.adulthub.tv.ui.components.CatalogArtwork
+import com.adulthub.tv.ui.components.LocalLowRamMode
 import com.adulthub.tv.ui.components.LocalNetworkPermission
+import com.adulthub.tv.ui.components.ThumbnailQualityConfig
 import com.adulthub.tv.ui.theme.NeonPink
 
 @Composable
@@ -80,17 +83,26 @@ internal fun MobileError(text: String?, onRetry: (() -> Unit)? = null) {
 }
 
 @Composable
-internal fun MobileMediaPosterCard(title: String, imageUrl: String?, onClick: () -> Unit) {
+internal fun MobileMediaPosterCard(
+    title: String,
+    imageUrl: String?,
+    itemId: String? = null,
+    providerVideoId: String? = null,
+    onClick: () -> Unit
+) {
+    val lowRamMode = LocalLowRamMode.current
     Card(Modifier.width(142.dp).height(196.dp).clickable(onClick = onClick), shape = RoundedCornerShape(14.dp)) {
         Box(Modifier.fillMaxSize().background(Color(0xFF202027))) {
-            if (imageUrl != null) {
-                AsyncImage(
-                    model = imageUrl,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            CatalogArtwork(
+                imageUrl = imageUrl,
+                itemId = itemId,
+                providerVideoId = providerVideoId,
+                lowRamMode = lowRamMode,
+                targetWidth = ThumbnailQualityConfig.mobilePosterTargetWidth(lowRamMode),
+                targetHeight = ThumbnailQualityConfig.mobilePosterTargetHeight(lowRamMode),
+                contentDescription = title,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .92f))))

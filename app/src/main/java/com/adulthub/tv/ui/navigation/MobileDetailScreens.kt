@@ -25,7 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import com.adulthub.tv.R
 import com.adulthub.tv.data.model.ShuffleContextMode
 import com.adulthub.tv.ui.components.formattedDurationLabel
@@ -126,7 +126,7 @@ fun MobileItemDetailScreen(
                 Text(stringResource(R.string.mobile_similar), style = MaterialTheme.typography.titleLarge, color = NeonPink)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.similarItems, key = { it.id }) { item ->
-                        MobileMediaPosterCard(item.title, vm.getItemImageUrl(item)) { onItem(item.id) }
+                        MobileMediaPosterCard(item.title, vm.getItemImageUrl(item), itemId = item.id, providerVideoId = item.providerVideoId) { onItem(item.id) }
                     }
                 }
             }

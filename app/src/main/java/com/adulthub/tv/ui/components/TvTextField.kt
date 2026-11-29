@@ -13,14 +13,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField as TouchOutlinedTextField
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -65,20 +62,14 @@ fun TvTextField(
         )
         return
     }
-    var isFocused by rememberSaveable { mutableStateOf(false) }
-    var isEditing by rememberSaveable { mutableStateOf(false) }
-    var editorHadFocus by rememberSaveable { mutableStateOf(false) }
-    val editFocusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(isEditing) {
-        if (isEditing) runCatching { editFocusRequester.requestFocus() }
-    }
+    var isFocused by remember { mutableStateOf(false) }
+    val editState = rememberTvInlineEditState()
 
     Column(modifier = modifier) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (isFocused || isEditing) FocusBorder else TextSecondary,
+            color = if (isFocused || editState.isEditing) FocusBorder else TextSecondary,
             modifier = Modifier.padding(bottom = 6.dp)
         )
         Box(
@@ -95,21 +86,16 @@ fun TvTextField(
                 )
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            if (isEditing) {
+            if (editState.isEditing) {
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRequester(editFocusRequester)
+                        .focusRequester(editState.editFocusRequester)
                         .onFocusChanged {
                             isFocused = it.isFocused
-                            if (it.isFocused) {
-                                editorHadFocus = true
-                            } else if (editorHadFocus) {
-                                editorHadFocus = false
-                                isEditing = false
-                            }
+                            editState.onEditorFocusChanged(it.isFocused)
                         },
                     textStyle = TextStyle(color = TextPrimary, fontSize = 16.sp),
                     cursorBrush = SolidColor(FocusBorder),
@@ -133,10 +119,7 @@ fun TvTextField(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            editorHadFocus = false
-                            isEditing = true
-                        }
+                        .clickable { editState.startEditing() }
                         .onFocusChanged { isFocused = it.isFocused }
                 ) {
                     val displayValue = visualTransformation

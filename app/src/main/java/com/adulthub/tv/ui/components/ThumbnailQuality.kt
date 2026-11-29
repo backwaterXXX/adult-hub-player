@@ -43,6 +43,10 @@ object ThumbnailQualityConfig {
     const val LOW_RAM_MOVIE_MAX_WIDTH = 320
     const val DEFAULT_PERSON_MAX_WIDTH = 300
     const val LOW_RAM_PERSON_MAX_WIDTH = 200
+    const val DEFAULT_MOBILE_POSTER_MAX_WIDTH = 420
+    const val LOW_RAM_MOBILE_POSTER_MAX_WIDTH = 300
+    private const val MOBILE_POSTER_ASPECT_HEIGHT = 196
+    private const val MOBILE_POSTER_ASPECT_WIDTH = 142
 
     fun movieTargetWidth(lowRamMode: Boolean): Int = if (lowRamMode) LOW_RAM_MOVIE_MAX_WIDTH else DEFAULT_MOVIE_MAX_WIDTH
 
@@ -51,4 +55,8 @@ object ThumbnailQualityConfig {
     fun personTargetWidth(lowRamMode: Boolean): Int = if (lowRamMode) LOW_RAM_PERSON_MAX_WIDTH else DEFAULT_PERSON_MAX_WIDTH
 
     fun personTargetHeight(lowRamMode: Boolean): Int = (personTargetWidth(lowRamMode) * 3) / 2
+
+    fun mobilePosterTargetWidth(lowRamMode: Boolean): Int = if (lowRamMode) LOW_RAM_MOBILE_POSTER_MAX_WIDTH else DEFAULT_MOBILE_POSTER_MAX_WIDTH
+
+    fun mobilePosterTargetHeight(lowRamMode: Boolean): Int = (mobilePosterTargetWidth(lowRamMode) * MOBILE_POSTER_ASPECT_HEIGHT) / MOBILE_POSTER_ASPECT_WIDTH
 }

@@ -399,6 +399,10 @@ fun AllItemsTab(
                                 )
                             }
 
+                            // Manual pagination is deliberate on TV: an auto-appending grid would
+                            // move the viewer's D-pad position while they browse, so the focusable
+                            // "load more" tile is the explicit next step. Mobile keeps its own
+                            // manual "Load more" button in the same spirit.
                             if (state.hasMore) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Box(

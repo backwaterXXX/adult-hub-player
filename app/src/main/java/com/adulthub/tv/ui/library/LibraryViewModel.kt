@@ -213,8 +213,7 @@ class LibraryViewModel(
 
     // --- ALL ITEMS TAB (see AllItemsTabController) ---
 
-    fun loadAllItems(reset: Boolean = false, autoFetchEmptyAttempts: Int = 0) =
-        allItemsTab.loadAllItems(reset, autoFetchEmptyAttempts)
+    fun loadAllItems(reset: Boolean = false, autoFetchEmptyAttempts: Int = 0) = allItemsTab.loadAllItems(reset, autoFetchEmptyAttempts)
 
     fun setDurationFilter(filter: DurationFilter) = allItemsTab.setDurationFilter(filter)
 
@@ -282,8 +281,7 @@ class LibraryViewModel(
         clientManager.getPersonImageUrl(person.id, maxWidth = 300)
     }
 
-    fun getChannelVideoThumbnailUrl(thumbnail: String?): String =
-        resolveResolverUrl(thumbnail, _uiState.value.channelsState.resolverBaseUrl)
+    fun getChannelVideoThumbnailUrl(thumbnail: String?): String = resolveResolverUrl(thumbnail, _uiState.value.channelsState.resolverBaseUrl)
 
     fun onMovieClicked(item: TvItem) {
         _uiState.update { state ->

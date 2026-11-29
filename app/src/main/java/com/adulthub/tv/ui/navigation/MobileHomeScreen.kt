@@ -100,7 +100,7 @@ fun MobileHomeScreen(
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(row.items.take(12), key = { row.categoryId + it.id }) { media ->
-                            MobileMediaPosterCard(media.title, vm.getItemImageUrl(media)) { onItem(media.id) }
+                            MobileMediaPosterCard(media.title, vm.getItemImageUrl(media), itemId = media.id, providerVideoId = media.providerVideoId) { onItem(media.id) }
                         }
                     }
                 }
@@ -155,7 +155,7 @@ private fun LazyListScope.mobileMediaSection(
     item {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(end = 4.dp)) {
             items(section.items.take(12), key = { "$title-${it.id}" }) { media ->
-                MobileMediaPosterCard(media.title, getItemImageUrl(media)) {
+                MobileMediaPosterCard(media.title, getItemImageUrl(media), itemId = media.id, providerVideoId = media.providerVideoId) {
                     if (media.providerVideoId != null || media.id.startsWith("telegram:")) onPlay(media.id) else onItem(media.id)
                 }
             }

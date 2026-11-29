@@ -130,31 +130,30 @@ class SettingsViewModel(
         }
     }
 
-    private fun loadSettingsSnapshotCopy(target: SettingsUiState, loaded: SettingsUiState): SettingsUiState =
-        target.copy(
-            serverUrl = loaded.serverUrl,
-            serverName = loaded.serverName,
-            username = loaded.username,
-            userId = loaded.userId,
-            selectedLibraryId = loaded.selectedLibraryId,
-            selectedLibraryName = loaded.selectedLibraryName,
-            resolverBaseUrl = loaded.resolverBaseUrl,
-            resolverBaseUrlSource = loaded.resolverBaseUrlSource,
-            resolverUrlDraft = loaded.resolverUrlDraft,
-            approvedCleartextOrigins = loaded.approvedCleartextOrigins,
-            cacheLimitMb = loaded.cacheLimitMb,
-            phashOnPlayback = loaded.phashOnPlayback,
-            bufferProfile = loaded.bufferProfile,
-            lowRamMode = loaded.lowRamMode,
-            seekStepSec = loaded.seekStepSec,
-            availableHomeCategories = loaded.availableHomeCategories,
-            selectedHomeCategoryIds = loaded.selectedHomeCategoryIds,
-            hiddenChannelIds = loaded.hiddenChannelIds,
-            hiddenChannelNames = loaded.hiddenChannelNames,
-            excludedTags = loaded.excludedTags,
-            availableLibraries = loaded.availableLibraries,
-            hasPendingHistoryImport = loaded.hasPendingHistoryImport
-        )
+    private fun loadSettingsSnapshotCopy(target: SettingsUiState, loaded: SettingsUiState): SettingsUiState = target.copy(
+        serverUrl = loaded.serverUrl,
+        serverName = loaded.serverName,
+        username = loaded.username,
+        userId = loaded.userId,
+        selectedLibraryId = loaded.selectedLibraryId,
+        selectedLibraryName = loaded.selectedLibraryName,
+        resolverBaseUrl = loaded.resolverBaseUrl,
+        resolverBaseUrlSource = loaded.resolverBaseUrlSource,
+        resolverUrlDraft = loaded.resolverUrlDraft,
+        approvedCleartextOrigins = loaded.approvedCleartextOrigins,
+        cacheLimitMb = loaded.cacheLimitMb,
+        phashOnPlayback = loaded.phashOnPlayback,
+        bufferProfile = loaded.bufferProfile,
+        lowRamMode = loaded.lowRamMode,
+        seekStepSec = loaded.seekStepSec,
+        availableHomeCategories = loaded.availableHomeCategories,
+        selectedHomeCategoryIds = loaded.selectedHomeCategoryIds,
+        hiddenChannelIds = loaded.hiddenChannelIds,
+        hiddenChannelNames = loaded.hiddenChannelNames,
+        excludedTags = loaded.excludedTags,
+        availableLibraries = loaded.availableLibraries,
+        hasPendingHistoryImport = loaded.hasPendingHistoryImport
+    )
 
     /**
      * Imports the data of an install without account isolation.

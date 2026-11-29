@@ -1,6 +1,5 @@
 package com.adulthub.tv.ui.components
 
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,18 +18,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,11 +34,7 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.adulthub.tv.R
-import com.adulthub.tv.data.api.AdultHubClientManager
-import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.ui.theme.CardSurface
 import com.adulthub.tv.ui.theme.CardSurfaceFocused
@@ -54,7 +42,6 @@ import com.adulthub.tv.ui.theme.NeonPink
 import com.adulthub.tv.ui.theme.SurfaceDark
 import com.adulthub.tv.ui.theme.TextPrimary
 import com.adulthub.tv.ui.theme.TextSecondary
-import org.koin.compose.koinInject
 
 @Composable
 fun MovieCard(
@@ -64,50 +51,8 @@ fun MovieCard(
     modifier: Modifier = Modifier,
     cardWidth: Dp? = 260.dp
 ) {
-    val context = LocalContext.current
-    val settingsDataStore: SettingsDataStore = koinInject()
-    val clientManager: AdultHubClientManager = koinInject()
     // Read from the app root instead of collecting the DataStore once per composed card.
     val lowRamMode = LocalLowRamMode.current
-    val telegramVideoId = item.providerVideoId?.takeIf { it.isNotBlank() }
-        ?: item.id.takeIf { it.startsWith("telegram:") }?.removePrefix("telegram:")
-    var phashThumbnailUrl by remember(item.id) { mutableStateOf<String?>(null) }
-    var phashThumbnailFailed by remember(item.id) { mutableStateOf(false) }
-    // Artwork from the catalogue is the primary source. The phash thumbnail endpoint is an
-    // admin route, so a client token only gets a 401 from it; asking for it first left every
-    // in-progress card without a poster. It is now only a last resort when there is no artwork.
-    var usePhashThumbnail by remember(item.id, imageUrl) {
-        mutableStateOf(imageUrl.isBlank())
-    }
-
-    LaunchedEffect(item.id, telegramVideoId, usePhashThumbnail) {
-        val rawId = telegramVideoId ?: return@LaunchedEffect
-        if (!usePhashThumbnail || phashThumbnailUrl != null) return@LaunchedEffect
-        runCatching {
-            val configured = settingsDataStore.getResolverBaseUrl().trimEnd('/')
-            val base = settingsDataStore.requireAllowedServiceUrl(configured).normalized.trimEnd('/')
-            val videoId = if (rawId.startsWith("telegram:")) rawId else "telegram:$rawId"
-            phashThumbnailUrl = "$base/admin/api/v2/video-phash/thumbnail?video_id=${Uri.encode(videoId)}"
-        }
-    }
-
-    val targetWidth = ThumbnailQualityConfig.movieTargetWidth(lowRamMode)
-    val targetHeight = ThumbnailQualityConfig.movieTargetHeight(lowRamMode)
-
-    val imageModel = remember(imageUrl, phashThumbnailUrl, usePhashThumbnail, item.id, lowRamMode) {
-        val selectedUrl = if (usePhashThumbnail) phashThumbnailUrl else imageUrl
-        if (selectedUrl.isNullOrBlank()) {
-            imageUrl
-        } else {
-            val request = ImageRequest.Builder(context)
-                .data(selectedUrl)
-                .size(targetWidth, targetHeight)
-            clientManager.currentAccessToken?.takeIf { it.isNotBlank() }?.let {
-                request.addHeader("Authorization", "Bearer $it")
-            }
-            request.build()
-        }
-    }
 
     Card(
         onClick = onClick,
@@ -133,24 +78,15 @@ fun MovieCard(
                     .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
                     .background(SurfaceDark)
             ) {
-                AsyncImage(
-                    model = imageModel,
+                CatalogArtwork(
+                    imageUrl = imageUrl,
+                    itemId = item.id,
+                    providerVideoId = item.providerVideoId,
+                    lowRamMode = lowRamMode,
+                    targetWidth = ThumbnailQualityConfig.movieTargetWidth(lowRamMode),
+                    targetHeight = ThumbnailQualityConfig.movieTargetHeight(lowRamMode),
                     contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    onSuccess = { state ->
-                        if (!usePhashThumbnail && !phashThumbnailFailed && telegramVideoId != null) {
-                            usePhashThumbnail = isPoorThumbnail(state.result.drawable)
-                        }
-                    },
-                    onError = {
-                        if (usePhashThumbnail) {
-                            phashThumbnailFailed = true
-                            usePhashThumbnail = false
-                        } else if (!phashThumbnailFailed && telegramVideoId != null) {
-                            usePhashThumbnail = true
-                        }
-                    }
+                    modifier = Modifier.fillMaxSize()
                 )
 
                 MovieCardThumbnailOverlays(item = item)

@@ -5,8 +5,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import coil.Coil
-import coil.annotation.ExperimentalCoilApi
+import coil3.SingletonImageLoader
 import com.adulthub.tv.R
 import com.adulthub.tv.data.local.BufferProfile
 import com.adulthub.tv.data.local.ResolverUrlSource
@@ -105,9 +104,8 @@ internal suspend fun loadSettingsSnapshotInto(
     )
 }
 
-@OptIn(ExperimentalCoilApi::class)
 internal fun clearCoilImageCache(context: Context): Boolean = runCatching {
-    val imageLoader = Coil.imageLoader(context)
+    val imageLoader = SingletonImageLoader.get(context)
     imageLoader.memoryCache?.clear()
     imageLoader.diskCache?.clear()
 }.isSuccess

@@ -29,9 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -56,7 +54,7 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.model.TvItem
@@ -65,6 +63,7 @@ import com.adulthub.tv.data.resolver.resolveResolverUrl
 import com.adulthub.tv.ui.components.LoadingIndicator
 import com.adulthub.tv.ui.components.MovieCard
 import com.adulthub.tv.ui.components.PersonCard
+import com.adulthub.tv.ui.components.rememberTvInlineEditState
 import com.adulthub.tv.ui.theme.CardSurface
 import com.adulthub.tv.ui.theme.CardSurfaceFocused
 import com.adulthub.tv.ui.theme.NeonPink
@@ -84,13 +83,7 @@ internal fun SearchInputField(
     val interactionSource = remember { MutableInteractionSource() }
     val searchInputHint = stringResource(R.string.library_search_input_hint)
     val isFocused by interactionSource.collectIsFocusedAsState()
-    var isEditing by rememberSaveable { mutableStateOf(false) }
-    var editorHadFocus by rememberSaveable { mutableStateOf(false) }
-    val editFocusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(isEditing) {
-        if (isEditing) runCatching { editFocusRequester.requestFocus() }
-    }
+    val editState = rememberTvInlineEditState()
 
     Box(
         modifier = modifier
@@ -105,22 +98,19 @@ internal fun SearchInputField(
             .focusRequester(focusRequester)
             .padding(horizontal = 20.dp)
             .then(
-                if (isEditing) {
+                if (editState.isEditing) {
                     Modifier
                 } else {
                     Modifier.clickable(
                         interactionSource = interactionSource,
                         indication = null,
-                        onClick = {
-                            editorHadFocus = false
-                            isEditing = true
-                        }
+                        onClick = editState::startEditing
                     )
                 }
             ),
         contentAlignment = Alignment.CenterStart
     ) {
-        if (isEditing) {
+        if (editState.isEditing) {
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
@@ -136,15 +126,8 @@ internal fun SearchInputField(
                 interactionSource = interactionSource,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(editFocusRequester)
-                    .onFocusChanged {
-                        if (it.isFocused) {
-                            editorHadFocus = true
-                        } else if (editorHadFocus) {
-                            editorHadFocus = false
-                            isEditing = false
-                        }
-                    }
+                    .focusRequester(editState.editFocusRequester)
+                    .onFocusChanged { editState.onEditorFocusChanged(it.isFocused) }
             )
         } else {
             Text(

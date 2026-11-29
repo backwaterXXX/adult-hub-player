@@ -9,6 +9,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.detekt)
     alias(libs.plugins.ktlint)
+    alias(libs.plugins.kover)
 }
 
 android {
@@ -151,6 +152,7 @@ dependencies {
 
     // Image loading
     implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
 
     // Media3 / ExoPlayer
     implementation(libs.media3.exoplayer)
@@ -196,6 +198,19 @@ tasks.withType<Detekt>().configureEach {
     reports {
         html.required.set(true)
         sarif.required.set(true)
+    }
+}
+
+// Coverage reports are generated on demand (`koverHtmlReportTvDebug`,
+// `koverHtmlReportMobileDebug`, or `koverHtmlReport` for both flavors). They are not part of
+// the CI gate because the unit suite already runs there; this exists to make gaps visible.
+kover {
+    reports {
+        filters {
+            excludes {
+                classes("*.BuildConfig", "*ComposableSingletons*")
+            }
+        }
     }
 }
 

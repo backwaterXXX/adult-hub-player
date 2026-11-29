@@ -2,11 +2,16 @@ package com.adulthub.tv
 
 import android.app.Application
 import android.graphics.Bitmap
-import coil.ImageLoader
-import coil.ImageLoaderFactory
-import coil.disk.DiskCache
-import coil.memory.MemoryCache
-import coil.request.CachePolicy
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.CachePolicy
+import coil3.request.allowHardware
+import coil3.request.bitmapConfig
+import coil3.request.crossfade
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.network.ImageTokenOriginPolicy
@@ -23,13 +28,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 
 class AdultHubTvApp :
     Application(),
-    ImageLoaderFactory {
+    SingletonImageLoader.Factory {
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val imageCacheLimitMb = AtomicInteger(SettingsDataStore.DEFAULT_CACHE_LIMIT_MB)
     private val settingsDataStore: SettingsDataStore by lazy { GlobalContext.get().get() }
@@ -84,7 +90,7 @@ class AdultHubTvApp :
         }
     }
 
-    override fun newImageLoader(): ImageLoader {
+    override fun newImageLoader(context: PlatformContext): ImageLoader {
         val cacheLimitMb = imageCacheLimitMb.get()
         val clientManager = GlobalContext.get().get<AdultHubClientManager>()
         val cleartextInterceptor = GlobalContext.get().get<com.adulthub.tv.data.network.CleartextOriginInterceptor>()
@@ -117,22 +123,23 @@ class AdultHubTvApp :
             "Coil ImageLoader initialized: memoryCache=15% RAM, diskCache=${cacheLimitMb}MB, RGB_565"
         )
 
-        return ImageLoader.Builder(this)
-            .okHttpClient(imageHttpClient)
+        return ImageLoader.Builder(context)
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
+            }
             .memoryCache {
-                MemoryCache.Builder(this)
-                    .maxSizePercent(0.15)
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.15)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("image_cache"))
+                    .directory(context.cacheDir.resolve("image_cache").toOkioPath())
                     .maxSizeBytes(cacheLimitMb.coerceAtLeast(1).toLong() * 1024L * 1024L)
                     .build()
             }
             .diskCachePolicy(if (cacheLimitMb <= 0) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .crossfade(false)
-            .respectCacheHeaders(false)
             .bitmapConfig(Bitmap.Config.RGB_565)
             .allowHardware(true)
             .build()
