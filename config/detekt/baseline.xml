@@ -10,12 +10,12 @@
     <ID>CognitiveComplexMethod:ChannelCards.kt:@Composable internal fun ChannelVideoCard</ID>
     <ID>CognitiveComplexMethod:ChannelRepository.kt:ChannelRepository$fun cacheVideos</ID>
     <ID>CognitiveComplexMethod:HomeScreen.kt:@Composable @OptIn(ExperimentalComposeUiApi::class) fun HomeScreen</ID>
+    <ID>CognitiveComplexMethod:ItemDetailHero.kt:@Composable internal fun ItemDetailHeroBackdrop</ID>
     <ID>CognitiveComplexMethod:ItemDetailScreen.kt:@Composable @OptIn(ExperimentalComposeUiApi::class) fun ItemDetailScreen</ID>
-    <ID>CognitiveComplexMethod:ItemDetailSections.kt:@Composable internal fun ItemDetailHeroBackdrop</ID>
     <ID>CognitiveComplexMethod:ItemDetailViewModel.kt:ItemDetailViewModel$fun playRandomContextual</ID>
     <ID>CognitiveComplexMethod:LibrarySelectScreen.kt:@Composable fun LibrarySelectScreen</ID>
+    <ID>CognitiveComplexMethod:MobileChannelsTab.kt:@Composable internal fun MobileChannelsTab</ID>
     <ID>CognitiveComplexMethod:MobileDetailScreens.kt:@Composable fun MobileItemDetailScreen</ID>
-    <ID>CognitiveComplexMethod:MobileLibraryScreen.kt:@Composable private fun MobileChannelsTab</ID>
     <ID>CognitiveComplexMethod:MobilePlayerOverlay.kt:@Composable fun MobilePlayerOverlay</ID>
     <ID>CognitiveComplexMethod:MobileSearchScreen.kt:@Composable fun MobileSearchScreen</ID>
     <ID>CognitiveComplexMethod:PersonDetailScreen.kt:@Composable @OptIn(ExperimentalComposeUiApi::class) fun PersonDetailScreen</ID>
@@ -54,8 +54,8 @@
     <ID>LongMethod:ChannelCards.kt:@Composable internal fun ChannelVideoCard</ID>
     <ID>LongMethod:ChannelVideosView.kt:@OptIn(ExperimentalComposeUiApi::class) @Composable internal fun ChannelVideosContent</ID>
     <ID>LongMethod:HomeScreen.kt:@Composable @OptIn(ExperimentalComposeUiApi::class) fun HomeScreen</ID>
+    <ID>LongMethod:ItemDetailHero.kt:@Composable internal fun ItemDetailHeroBackdrop</ID>
     <ID>LongMethod:ItemDetailScreen.kt:@Composable @OptIn(ExperimentalComposeUiApi::class) fun ItemDetailScreen</ID>
-    <ID>LongMethod:ItemDetailSections.kt:@Composable internal fun ItemDetailHeroBackdrop</ID>
     <ID>LongMethod:MobileAppNavigation.kt:@Composable fun MobileAppNavigation</ID>
     <ID>LongMethod:MobilePlayerOverlay.kt:@Composable fun MobilePlayerOverlay</ID>
     <ID>LongMethod:PersonDetailScreen.kt:@Composable @OptIn(ExperimentalComposeUiApi::class) fun PersonDetailScreen</ID>
@@ -84,10 +84,10 @@
     <ID>ReturnCount:MediaFilter.kt:DurationFilter$fun matchesMinutes: Boolean</ID>
     <ID>ReturnCount:MediaFilter.kt:DurationFilter$fun matchesSeconds: Boolean</ID>
     <ID>ReturnCount:MobileHomeScreen.kt:private fun LazyListScope.mobileMediaSection</ID>
-    <ID>ReturnCount:PhashSampling.kt:PhashCoordinator$private suspend fun handleEnqueueHttpError: Boolean</ID>
-    <ID>ReturnCount:PhashSampling.kt:PhashCoordinator$private suspend fun poll</ID>
-    <ID>ReturnCount:PhashSampling.kt:PhashCoordinator$private suspend fun pollOnce: Long?</ID>
-    <ID>ReturnCount:PhashSampling.kt:PhashCoordinator$private suspend fun process</ID>
+    <ID>ReturnCount:PhashCoordinator.kt:PhashCoordinator$private suspend fun handleEnqueueHttpError: Boolean</ID>
+    <ID>ReturnCount:PhashCoordinator.kt:PhashCoordinator$private suspend fun poll</ID>
+    <ID>ReturnCount:PhashCoordinator.kt:PhashCoordinator$private suspend fun pollOnce: Long?</ID>
+    <ID>ReturnCount:PhashCoordinator.kt:PhashCoordinator$private suspend fun process</ID>
     <ID>ReturnCount:PlaybackDiagnostics.kt:PlaybackMetricsTracker$private fun sampleDownloadRateBps: Long?</ID>
     <ID>ReturnCount:PlaybackDiagnostics.kt:private fun formatFileSize: String</ID>
     <ID>ReturnCount:PlaybackRepository.kt:PlaybackRepository$open suspend fun fetchVideoVariants: VideoVariantsResult</ID>
@@ -126,7 +126,7 @@
     <ID>TooGenericExceptionCaught:CleartextOriginInterceptor.kt:CleartextOriginInterceptor$error: Exception</ID>
     <ID>TooGenericExceptionCaught:LibraryRepository.kt:LibraryRepository$e: Exception</ID>
     <ID>TooGenericExceptionCaught:PersonRepository.kt:PersonRepository$e: Exception</ID>
-    <ID>TooGenericExceptionCaught:PhashSampling.kt:PhashCoordinator$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:PhashCoordinator.kt:PhashCoordinator$error: Exception</ID>
     <ID>TooGenericExceptionCaught:PlaybackReporter.kt:PlaybackReporter$e: Exception</ID>
     <ID>TooGenericExceptionCaught:PlaybackRepository.kt:PlaybackRepository$e: Exception</ID>
     <ID>TooGenericExceptionCaught:PlaybackRepository.kt:PlaybackRepository$error: Exception</ID>

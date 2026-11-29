@@ -2,6 +2,7 @@ package com.adulthub.tv.ui.library
 
 import android.app.Application
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.ChannelSortMode
@@ -26,6 +27,7 @@ import io.mockk.mockk
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -45,6 +47,7 @@ import org.junit.Test
 class LibraryViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val createdViewModels = mutableListOf<LibraryViewModel>()
 
     private val fakeLibraryRepository = FakeLibraryRepository()
     private val fakePersonRepository = FakePersonRepository()
@@ -75,6 +78,8 @@ class LibraryViewModelTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.viewModelScope.cancel() }
+        createdViewModels.clear()
         Dispatchers.resetMain()
     }
 
@@ -90,7 +95,7 @@ class LibraryViewModelTest {
         settingsDataStore = settingsDataStore,
         savedStateHandle = savedStateHandle,
         context = context
-    )
+    ).also { createdViewModels += it }
 
     @Test
     fun `init loads All Movies tab items and total count`() = runTest(testDispatcher) {

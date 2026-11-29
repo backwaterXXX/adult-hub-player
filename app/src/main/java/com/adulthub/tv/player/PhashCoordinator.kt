@@ -28,29 +28,7 @@ import kotlinx.coroutines.withTimeout
 import retrofit2.HttpException
 
 private const val PHASH_TAG = "PlaybackPhash"
-const val STASH_COMPATIBLE_PHASH_FRAME_COUNT = 25
-private val TELEGRAM_VIDEO_ID_REGEX = Regex("""^telegram:-?\d+:\d+:\d{1,20}$""")
 
-internal fun resolvePhashDurationUs(runtimeTicks: Long?, playerDurationMs: Long?): Long? {
-    val itemDurationUs = runtimeTicks?.takeIf { it > 0L }?.div(10L)?.takeIf { it > 0L }
-    if (itemDurationUs != null) return itemDurationUs
-    return playerDurationMs?.takeIf { it > 0L }?.times(1_000L)
-}
-
-internal fun calculatePhashTargetTimestamps(durationUs: Long): List<Long> {
-    require(durationUs > 0) { "durationUs must be positive" }
-    return List(STASH_COMPATIBLE_PHASH_FRAME_COUNT) { index ->
-        (durationUs.toDouble() * (0.05 + 0.90 * index.toDouble() / STASH_COMPATIBLE_PHASH_FRAME_COUNT.toDouble())).toLong()
-    }
-}
-
-internal fun adultHubVideoId(item: TvItem): String? {
-    val raw = item.providerVideoId?.takeIf { it.isNotBlank() }
-        ?: item.id.takeIf { it.startsWith("telegram:") }
-        ?: return null
-    val fullId = if (raw.startsWith("telegram:")) raw else "telegram:$raw"
-    return fullId.takeIf { it.matches(TELEGRAM_VIDEO_ID_REGEX) }
-}
 class PhashCoordinator(
     private val authDataStore: AuthDataStore,
     private val clientManager: AdultHubClientManager,
@@ -497,27 +475,13 @@ class PhashCoordinator(
         }
     }
 
-    private fun statusFor(record: StoredPhashJob): PhashUiStatus = when (record.state.lowercase()) {
-        "submitting" -> PhashUiStatus(context.getString(R.string.phash_sending))
-
-        "queued" -> PhashUiStatus(context.getString(R.string.phash_queued))
-
-        "processing" -> PhashUiStatus(context.getString(R.string.phash_processing))
-
-        in SUCCESS_STATES -> PhashUiStatus(context.getString(R.string.phash_complete), terminal = true)
-
-        "failed", "cancelled" -> PhashUiStatus(
-            if (record.errorCode == TIMEOUT_ERROR_CODE) {
-                timeoutMessage
-            } else {
-                record.errorCode?.let { context.getString(R.string.phash_failed_with_code, it) }
-                    ?: context.getString(R.string.phash_failed)
-            },
-            terminal = true
-        )
-
-        else -> PhashUiStatus(context.getString(R.string.phash_state, record.state))
-    }
+    private fun statusFor(record: StoredPhashJob): PhashUiStatus = phashStatusFor(
+        record = record,
+        context = context,
+        timeoutMessage = timeoutMessage,
+        timeoutErrorCode = TIMEOUT_ERROR_CODE,
+        successStates = SUCCESS_STATES
+    )
 
     private fun isRetryable(code: Int): Boolean = code == 429 || code >= 500
 
@@ -533,5 +497,3 @@ class PhashCoordinator(
         private val SUPPORTED_DECODER_PROFILES = setOf("resolver-ffmpeg-stash-v2", "resolver-ffmpeg-v1")
     }
 }
-
-data class PhashUiStatus(val message: String, val terminal: Boolean = false)

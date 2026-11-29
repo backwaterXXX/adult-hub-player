@@ -1,6 +1,7 @@
 package com.adulthub.tv.ui.library
 
 import android.app.Application
+import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.model.ChannelSortMode
 import com.adulthub.tv.data.model.DurationFilter
@@ -16,6 +17,7 @@ import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -32,6 +34,7 @@ import org.junit.Test
 class LibraryChannelsTabTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val createdViewModels = mutableListOf<LibraryViewModel>()
 
     private val libraryRepository: LibraryRepository = mockk(relaxed = true)
     private val personRepository: PersonRepository = mockk(relaxed = true)
@@ -73,6 +76,8 @@ class LibraryChannelsTabTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.viewModelScope.cancel() }
+        createdViewModels.clear()
         Dispatchers.resetMain()
     }
 
@@ -83,7 +88,7 @@ class LibraryChannelsTabTest {
         channelRepository = fakeChannelRepository,
         clientManager = clientManager,
         context = context
-    )
+    ).also { createdViewModels += it }
 
     @Test
     fun `selecting channel loads category videos`() = runTest(testDispatcher) {

@@ -1,6 +1,7 @@
 package com.adulthub.tv.ui.library
 
 import android.app.Application
+import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.model.TvCategory
 import com.adulthub.tv.data.model.TvItem
@@ -15,6 +16,7 @@ import com.adulthub.tv.data.repository.TvPersonPage
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -31,6 +33,7 @@ import org.junit.Test
 class LibraryCatalogTabsTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val createdViewModels = mutableListOf<LibraryViewModel>()
 
     private val fakeLibraryRepository = FakeLibraryRepository()
     private val fakePersonRepository = FakePersonRepository()
@@ -57,6 +60,8 @@ class LibraryCatalogTabsTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.viewModelScope.cancel() }
+        createdViewModels.clear()
         Dispatchers.resetMain()
     }
 
@@ -67,7 +72,7 @@ class LibraryCatalogTabsTest {
         channelRepository = channelRepository,
         clientManager = clientManager,
         context = context
-    )
+    ).also { createdViewModels += it }
 
     @Test
     fun `actor filtering by alphabet letter and photo works correctly`() = runTest(testDispatcher) {
