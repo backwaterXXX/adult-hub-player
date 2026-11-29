@@ -122,9 +122,11 @@ jobs:
     # The instrumented suite (real ExoPlayer lifecycle, real Keystore crypto, the update
     # restore path) is otherwise only compiled, never executed. The lane is behind a repo
     # variable so it can be smoke-tested once interactively before it starts gating pushes.
+    # Hosted runners do not expose /dev/kvm, so the emulator runs under TCG software
+    # emulation; the ATD image and the longer boot timeout keep that practical.
     if: vars.CONNECTED_TESTS == 'enabled'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     concurrency:
       group: android-instrumented-${{ github.ref }}
       cancel-in-progress: true
@@ -155,11 +157,18 @@ jobs:
 
       - name: Run the TV instrumented tests
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          # Without KVM the emulator needs explicit consent for TCG software emulation.
+          ANDROID_I_WANT_MY_TCG: 'yes'
         with:
-          api-level: 33
+          api-level: 30
           arch: x86_64
-          target: default
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          # ATD is a headless image designed for CI and boots faster under software emulation.
+          target: aosp_atd
+          cores: 4
+          emulator-boot-timeout: 2400
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -accel off -memory 2048
           script: ./gradlew connectedTvDebugAndroidTest --no-daemon
 
   dependency-review:
