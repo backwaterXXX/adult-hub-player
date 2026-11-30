@@ -45,6 +45,7 @@ fun CatalogVideoItemDto.toTvItem(baseUrl: String = ""): TvItem {
         playbackPositionTicks = (userState?.positionSeconds ?: 0).toLong() * 10_000_000L,
         playedPercentage = userState?.playedPercentage,
         isPlayed = userState?.isPlayed ?: false,
+        isHidden = userState?.isHidden ?: false,
         fileSizeBytes = fileSizeBytes,
         width = width,
         height = height,

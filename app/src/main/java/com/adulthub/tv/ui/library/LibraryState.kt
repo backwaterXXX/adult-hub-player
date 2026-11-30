@@ -42,6 +42,7 @@ data class AllItemsTabState(
     val sortOrder: SortOrder = SortOrder.DESCENDING,
     val favoritesOnly: Boolean = false,
     val unwatchedOnly: Boolean = false,
+    val hiddenOnly: Boolean = false,
     val genres: List<TvCategory> = emptyList(),
     val areGenresLoaded: Boolean = false,
     val isLoadingGenres: Boolean = false,

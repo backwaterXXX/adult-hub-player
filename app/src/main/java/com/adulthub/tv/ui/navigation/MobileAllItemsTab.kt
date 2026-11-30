@@ -71,7 +71,12 @@ internal fun MobileAllItemsTab(
                 label = { Text(stringResource(tier.labelRes)) }
             )
         }
-        TextButton(onClick = vm::onSurpriseMeClicked) { Text(stringResource(R.string.mobile_shuffle)) }
+        FilterChip(selected = allState.hiddenOnly, onClick = vm::toggleHiddenOnly, label = {
+            Text(stringResource(R.string.library_show_hidden))
+        })
+        if (!allState.hiddenOnly) {
+            TextButton(onClick = vm::onSurpriseMeClicked) { Text(stringResource(R.string.mobile_shuffle)) }
+        }
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         DurationFilter.entries.forEach { filter ->

@@ -14,7 +14,10 @@ import com.adulthub.tv.data.model.TvItem
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 data class TvLibrary(
@@ -60,6 +63,9 @@ open class LibraryRepository(
     private val accountKeyProvider: AccountKeyProvider? = null,
     private val onPlayedStatusChanged: (String, Boolean) -> Unit = { _, _ -> }
 ) {
+    private val catalogChanges = MutableStateFlow(0)
+    val hiddenVideoChanges = catalogChanges.asStateFlow()
+
     open suspend fun getLibraries(): Result<List<TvLibrary>> = withContext(Dispatchers.IO) {
         try {
             // Adult Hub operates on a canonical catalog rather than partitioned Jellyfin libraries.
@@ -119,7 +125,8 @@ open class LibraryRepository(
                 minDuration = minDuration,
                 maxDuration = maxDuration,
                 quality = quality,
-                isFavorite = isFavorite
+                isFavorite = isFavorite,
+                hiddenOnly = true.takeIf { ItemFilter.IS_HIDDEN in filters }
             )
 
             var items = response.items.map { it.toTvItem(baseUrl) }
@@ -356,6 +363,48 @@ open class LibraryRepository(
             Result.success(
                 api.getSimilarVideos(itemId, limit.coerceIn(1, 24)).items.map { it.toTvItem(baseUrl) }
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setVideoHidden(itemId: String, hidden: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val api = clientManager.getApi()
+            if (hidden) api.putHiddenVideo(itemId) else api.deleteHiddenVideo(itemId)
+            catalogChanges.update { it + 1 }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun drawChannelVideo(
+        channelId: String,
+        minDuration: Int?,
+        maxDuration: Int?,
+        unwatchedOnly: Boolean,
+        excludeVideoId: String?,
+        excludedTags: Set<String>
+    ): Result<TvItem?> = withContext(Dispatchers.IO) {
+        try {
+            val response = clientManager.getApi().getVideos(
+                limit = if (excludedTags.isEmpty()) 1 else RANDOM_POOL_SIZE,
+                sort = "random",
+                channelId = channelId,
+                minDuration = minDuration,
+                maxDuration = maxDuration,
+                unwatchedOnly = true.takeIf { unwatchedOnly },
+                excludeVideoId = excludeVideoId
+            )
+            val matching = response.items.firstOrNull { item ->
+                (item.tags + item.categories).none { tag -> excludedTags.any { it.equals(tag, ignoreCase = true) } }
+            }
+            Result.success(matching?.toTvItem(clientManager.currentServerUrl.orEmpty()))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

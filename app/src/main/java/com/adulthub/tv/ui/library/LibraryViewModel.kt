@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -105,6 +106,12 @@ class LibraryViewModel(
             _uiState.collect { state -> savedFilters.save(state) }
         }
         settingsDataStore?.let(::observeSettings)
+        viewModelScope.launch {
+            libraryRepository.hiddenVideoChanges.drop(1).collect {
+                loadAllItems(reset = true)
+                if (uiState.value.selectedTab == LibraryTab.RANDOM) shuffleRandom()
+            }
+        }
     }
 
     private fun observeSettings(settings: SettingsDataStore) {
@@ -139,7 +146,10 @@ class LibraryViewModel(
                     val allState = state.allState
                     val randomState = state.randomState
                     val cs = state.channelsState
-                    val allFiltered = applyAllItemsFilters(allState.rawItems, allState.durationFilter, excluded, allState.unwatchedOnly)
+                    val allFiltered = applyAllItemsFilters(
+                        allState.rawItems, allState.durationFilter,
+                        if (allState.hiddenOnly) emptySet() else excluded, allState.unwatchedOnly
+                    )
                     val randomFiltered = applyAllItemsFilters(randomState.rawItems, randomState.durationFilter, excluded, randomState.unwatchedOnly)
                     val chFiltered = applyChannelFilters(cs.rawChannelVideos, cs.durationFilter, excluded, cs.sortMode)
                     state.copy(
@@ -224,6 +234,12 @@ class LibraryViewModel(
     fun toggleFavoritesOnly() = allItemsTab.toggleFavoritesOnly()
 
     fun toggleUnwatchedOnly() = allItemsTab.toggleUnwatchedOnly()
+
+    fun toggleHiddenOnly() = allItemsTab.toggleHiddenOnly()
+
+    fun playChannelDraw(item: TvItem) {
+        viewModelScope.launch { _navEvents.emit(LibraryNavEvent.NavigateToPlayer(item.id)) }
+    }
 
     fun selectGenre(genre: TvCategory?) = allItemsTab.selectGenre(genre)
 

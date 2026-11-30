@@ -100,6 +100,7 @@ fun AllItemsTab(
     onLoadStudios: () -> Unit,
     onLoadPerformers: () -> Unit,
     onSurpriseMe: () -> Unit,
+    onToggleHidden: (() -> Unit)? = null,
     getImageUrl: (TvItem) -> String,
     isRandom: Boolean = false,
     onShuffle: () -> Unit = {}
@@ -285,8 +286,18 @@ fun AllItemsTab(
                     Text(stringResource(R.string.library_shuffle), fontSize = 12.sp)
                 }
             } else {
-                TvPrimaryButton(onClick = onSurpriseMe, modifier = Modifier.height(36.dp)) {
-                    Text(stringResource(R.string.home_play_random), fontSize = 12.sp)
+                onToggleHidden?.let { toggle ->
+                    TvSecondaryButton(onClick = toggle, modifier = Modifier.height(36.dp)) {
+                        Text(
+                            stringResource(if (state.hiddenOnly) R.string.library_show_visible else R.string.library_show_hidden),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                if (!state.hiddenOnly) {
+                    TvPrimaryButton(onClick = onSurpriseMe, modifier = Modifier.height(36.dp)) {
+                        Text(stringResource(R.string.home_play_random), fontSize = 12.sp)
+                    }
                 }
             }
         }

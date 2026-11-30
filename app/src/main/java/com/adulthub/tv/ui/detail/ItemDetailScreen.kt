@@ -3,9 +3,11 @@ package com.adulthub.tv.ui.detail
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,11 +26,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.Text
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.ui.components.ErrorMessage
 import com.adulthub.tv.ui.components.LoadingIndicator
+import com.adulthub.tv.ui.components.TvSecondaryButton
 import com.adulthub.tv.ui.theme.OledBlack
 import kotlinx.coroutines.delay
 import org.koin.androidx.compose.koinViewModel
@@ -155,6 +159,17 @@ fun ItemDetailScreen(
                             onToggleFavorite = viewModel::toggleFavorite,
                             onToggleWatched = viewModel::toggleWatched
                         )
+                    }
+
+                    if (!item.isTelegram) {
+                        item {
+                            Column(Modifier.padding(horizontal = 48.dp)) {
+                                TvSecondaryButton(onClick = viewModel::toggleHidden, enabled = !state.isChangingHidden) {
+                                    Text(stringResource(if (item.isHidden) R.string.library_restore_video else R.string.library_hide_video))
+                                }
+                                state.hiddenError?.let { Text(it) }
+                            }
+                        }
                     }
 
                     if (item.genres.isNotEmpty() || item.tags.isNotEmpty()) {

@@ -161,6 +161,7 @@ private fun LibraryTabContent(
                 onSortChange = viewModel::setSort,
                 onToggleFavorites = viewModel::toggleFavoritesOnly,
                 onToggleUnwatched = viewModel::toggleUnwatchedOnly,
+                onToggleHidden = viewModel::toggleHiddenOnly,
                 onDurationFilterChange = viewModel::setDurationFilter,
                 onSelectQuality = viewModel::setQualityFilter,
                 onSelectGenre = viewModel::selectGenre,
@@ -248,6 +249,7 @@ private fun LibraryTabContent(
                 onLoadMore = viewModel::loadMoreChannelVideos,
                 onSortModeChange = viewModel::setChannelSortMode,
                 onHideChannel = viewModel::hideCurrentChannel,
+                onPlayChannelDraw = viewModel::playChannelDraw,
                 onDurationFilterChange = viewModel::setChannelDurationFilter,
                 getVideoThumbnailUrl = viewModel::getChannelVideoThumbnailUrl
             )

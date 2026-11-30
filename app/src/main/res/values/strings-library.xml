@@ -171,4 +171,14 @@
     <string name="library_bio">Bio</string>
     <string name="library_filmography_section">Filmography (%1$d)</string>
     <string name="library_failed_to_load_filmography">Could not load the filmography.</string>
+    <string name="library_show_hidden">Hidden videos</string>
+    <string name="library_show_visible">Back to visible videos</string>
+    <string name="library_hide_video">Hide from catalog</string>
+    <string name="library_restore_video">Restore to catalog</string>
+    <string name="library_hide_failed">Could not update hidden videos</string>
+    <string name="library_draw_video">Draw a movie</string>
+    <string name="library_draw_another">Draw another</string>
+    <string name="library_draw_loading">Drawing…</string>
+    <string name="library_draw_empty">No matching movie found</string>
+    <string name="library_draw_failed">Could not draw a movie</string>
 </resources>

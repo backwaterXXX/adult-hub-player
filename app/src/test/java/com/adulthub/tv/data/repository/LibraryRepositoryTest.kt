@@ -249,6 +249,42 @@ class LibraryRepositoryTest {
     }
 
     @Test
+    fun `channel draw forwards duration and unwatched filters and excludes the last draw`() = runTest {
+        val response = CatalogVideoListResponseDto(
+            items = listOf(CatalogVideoItemDto(id = "movie-2", title = "Drawn movie"))
+        )
+        coEvery {
+            mockApi.getVideos(
+                limit = 1, sort = "random", channelId = "-100111",
+                minDuration = 600, maxDuration = 1200, unwatchedOnly = true, excludeVideoId = "movie-1"
+            )
+        } returns response
+
+        val item = repository.drawChannelVideo("-100111", 600, 1200, true, "movie-1", emptySet()).getOrThrow()
+        assertEquals("movie-2", item?.id)
+        coVerify(exactly = 1) {
+            mockApi.getVideos(
+                limit = 1, sort = "random", channelId = "-100111",
+                minDuration = 600, maxDuration = 1200, unwatchedOnly = true, excludeVideoId = "movie-1"
+            )
+        }
+    }
+
+    @Test
+    fun `hidden catalog uses account endpoints and publishes successful mutations`() = runTest {
+        val videoId = "telegram:-100111:1:doc"
+        coEvery {
+            mockApi.getVideos(direction = "desc", hiddenOnly = true)
+        } returns CatalogVideoListResponseDto(items = listOf(CatalogVideoItemDto(id = videoId, title = "Hidden")))
+        assertEquals(videoId, repository.getItems(filters = setOf(ItemFilter.IS_HIDDEN)).getOrThrow().items.single().id)
+        repository.setVideoHidden(videoId, true).getOrThrow()
+        repository.setVideoHidden(videoId, false).getOrThrow()
+        coVerify(exactly = 1) { mockApi.putHiddenVideo(videoId) }
+        coVerify(exactly = 1) { mockApi.deleteHiddenVideo(videoId) }
+        assertEquals(2, repository.hiddenVideoChanges.value)
+    }
+
+    @Test
     fun `getItemDetails queries the catalog for canonical Telegram ids`() = runTest {
         val result = repository.getItemDetails("telegram:-100123:456:789")
         assertTrue(result.isSuccess)

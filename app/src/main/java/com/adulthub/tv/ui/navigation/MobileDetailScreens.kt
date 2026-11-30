@@ -105,6 +105,12 @@ fun MobileItemDetailScreen(
                         label = { Text(if (media.isPlayed) stringResource(R.string.mobile_watched) else stringResource(R.string.mobile_mark_watched)) }
                     )
                 }
+                if (!media.isTelegram) {
+                    OutlinedButton(onClick = vm::toggleHidden, enabled = !state.isChangingHidden) {
+                        Text(stringResource(if (media.isHidden) R.string.library_restore_video else R.string.library_hide_video))
+                    }
+                    state.hiddenError?.let { Text(it) }
+                }
                 Text(media.overview.orEmpty())
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ShuffleContextMode.entries.forEach { mode ->

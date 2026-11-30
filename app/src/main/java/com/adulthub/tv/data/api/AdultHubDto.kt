@@ -117,7 +117,8 @@ data class CatalogUserStateDto(
     @SerialName("is_favorite") val isFavorite: Boolean = false,
     @SerialName("position_seconds") val positionSeconds: Int = 0,
     @SerialName("played_percentage") val playedPercentage: Double = 0.0,
-    @SerialName("is_played") val isPlayed: Boolean = false
+    @SerialName("is_played") val isPlayed: Boolean = false,
+    @SerialName("is_hidden") val isHidden: Boolean = false
 )
 
 @Serializable

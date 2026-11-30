@@ -39,7 +39,10 @@ interface AdultHubApi {
         @Query("min_duration") minDuration: Int? = null,
         @Query("max_duration") maxDuration: Int? = null,
         @Query("quality") quality: String? = null,
-        @Query("is_favorite") isFavorite: Boolean? = null
+        @Query("is_favorite") isFavorite: Boolean? = null,
+        @Query("hidden_only") hiddenOnly: Boolean? = null,
+        @Query("unwatched_only") unwatchedOnly: Boolean? = null,
+        @Query("exclude_video_id") excludeVideoId: String? = null
     ): CatalogVideoListResponseDto
 
     @GET("api/v1/catalog/videos/{video_id}/similar")
@@ -111,6 +114,12 @@ interface AdultHubApi {
         @Path("video_id") videoId: String,
         @Body body: WatchProgressUpdateDto
     ): GenericOkResponseDto
+
+    @PUT("api/v1/user/hidden/{video_id}")
+    suspend fun putHiddenVideo(@Path("video_id") videoId: String): GenericOkResponseDto
+
+    @DELETE("api/v1/user/hidden/{video_id}")
+    suspend fun deleteHiddenVideo(@Path("video_id") videoId: String): GenericOkResponseDto
 
     @PUT("api/v1/user/favorites/{video_id}")
     suspend fun putFavorite(@Path("video_id") videoId: String): GenericOkResponseDto

@@ -151,6 +151,7 @@ internal class AllItemsTabController(
             }
 
             val filters = buildSet {
+                if (currentState.hiddenOnly) add(ItemFilter.IS_HIDDEN)
                 if (currentState.favoritesOnly) add(ItemFilter.IS_FAVORITE)
                 if (currentState.unwatchedOnly) add(ItemFilter.IS_UNPLAYED)
             }
@@ -186,7 +187,7 @@ internal class AllItemsTabController(
                         val filtered = applyAllItemsFilters(
                             rawCombined,
                             state.allState.durationFilter,
-                            state.allState.excludedTags,
+                            if (state.allState.hiddenOnly) emptySet() else state.allState.excludedTags,
                             state.allState.unwatchedOnly
                         )
                         val nextStartIndex = page.nextStartIndex
@@ -276,7 +277,15 @@ internal class AllItemsTabController(
         loadAllItems(reset = true)
     }
 
+    fun toggleHiddenOnly() {
+        uiState.update { state ->
+            state.copy(allState = state.allState.copy(hiddenOnly = !state.allState.hiddenOnly))
+        }
+        loadAllItems(reset = true)
+    }
+
     fun onSurpriseMeClicked() {
+        if (uiState.value.allState.hiddenOnly) return
         scope.launch {
             val filters = uiState.value.allState
             val generation = allItemsGeneration

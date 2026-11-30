@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -34,6 +35,7 @@ import com.adulthub.tv.R
 import com.adulthub.tv.data.local.TelegramProgressStore
 import com.adulthub.tv.data.model.ChannelSortMode
 import com.adulthub.tv.data.model.DurationFilter
+import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvChannel
 import com.adulthub.tv.data.resolver.VideoDto
 import com.adulthub.tv.ui.components.ErrorMessage
@@ -55,6 +57,7 @@ fun ChannelsTab(
     onLoadMore: () -> Unit = {},
     onSortModeChange: (ChannelSortMode) -> Unit = {},
     onHideChannel: () -> Unit = {},
+    onPlayChannelDraw: (TvItem) -> Unit = {},
     onDurationFilterChange: (DurationFilter) -> Unit = {},
     getVideoThumbnailUrl: (String?) -> String = { it.orEmpty() }
 ) {
@@ -117,6 +120,9 @@ fun ChannelsTab(
             .padding(horizontal = 48.dp)
     ) {
         if (state.selectedChannel != null) {
+            key(state.selectedChannel.id) {
+                ChannelRandomPicker(state.selectedChannel, state.durationFilter, state.excludedTags, onPlayChannelDraw)
+            }
             ChannelVideosContent(
                 selectedChannel = state.selectedChannel,
                 state = state,

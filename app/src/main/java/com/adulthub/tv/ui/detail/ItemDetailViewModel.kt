@@ -29,7 +29,9 @@ data class ItemDetailUiState(
     val errorMessage: String? = null,
     val similarItems: List<TvItem> = emptyList(),
     val isLoadingSimilar: Boolean = false,
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val isChangingHidden: Boolean = false,
+    val hiddenError: String? = null
 )
 
 sealed interface ItemDetailNavEvent {
@@ -118,6 +120,25 @@ class ItemDetailViewModel(
                 _uiState.update { state ->
                     if (state.item?.id == currentItem.id) state.copy(isFavorite = !newFavorite) else state
                 }
+            }
+        }
+    }
+
+    fun toggleHidden() {
+        val state = _uiState.value
+        val item = state.item ?: return
+        if (item.isTelegram || state.isChangingHidden) return
+        val hidden = !item.isHidden
+        _uiState.update { it.copy(isChangingHidden = true, hiddenError = null) }
+        viewModelScope.launch {
+            val result = libraryRepository.setVideoHidden(item.id, hidden)
+            _uiState.update { current ->
+                if (current.item?.id != item.id) current.copy(isChangingHidden = false)
+                else current.copy(
+                    item = if (result.isSuccess) current.item.copy(isHidden = hidden) else current.item,
+                    isChangingHidden = false,
+                    hiddenError = result.exceptionOrNull()?.userFacingMessage(context, R.string.library_hide_failed)
+                )
             }
         }
     }
