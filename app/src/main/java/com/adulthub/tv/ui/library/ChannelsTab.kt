@@ -35,8 +35,8 @@ import com.adulthub.tv.R
 import com.adulthub.tv.data.local.TelegramProgressStore
 import com.adulthub.tv.data.model.ChannelSortMode
 import com.adulthub.tv.data.model.DurationFilter
-import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvChannel
+import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.resolver.VideoDto
 import com.adulthub.tv.ui.components.ErrorMessage
 import com.adulthub.tv.ui.components.LoadingIndicator
