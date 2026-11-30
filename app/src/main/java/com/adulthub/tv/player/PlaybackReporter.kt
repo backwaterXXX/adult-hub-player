@@ -1,5 +1,6 @@
 package com.adulthub.tv.player
 
+import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.model.PlayMethod
 import com.adulthub.tv.data.repository.PlaybackRepository
 import com.adulthub.tv.diagnostics.AppLog as Log
@@ -69,6 +70,8 @@ class PlaybackReporter(
         val playMethod: PlayMethod,
         val getCurrentPositionMs: () -> Long,
         val getIsPaused: () -> Boolean,
+        /** The sign-in the playback started in; its reports never reach another one. */
+        val owner: SessionIdentity? = null,
         @Volatile
         var canSeek: Boolean = false,
         @Volatile
@@ -99,7 +102,8 @@ class PlaybackReporter(
             playSessionId = playSessionId,
             playMethod = playMethod,
             getCurrentPositionMs = getCurrentPositionMs,
-            getIsPaused = getIsPaused
+            getIsPaused = getIsPaused,
+            owner = playbackRepository.currentSessionIdentity()
         )
         currentSession = newSession
         Log.d(TAG, "Starting playback reporting session")
@@ -173,7 +177,13 @@ class PlaybackReporter(
         }
 
         session.stopped = true
-        enqueue(ReportCommand.Stop(session, finalPositionMs))
+        // A session that never started belongs to a player that was closed before the
+        // viewer watched anything; it has no position worth storing.
+        if (session.hasStarted) {
+            enqueue(ReportCommand.Stop(session, finalPositionMs))
+        } else {
+            Log.d(TAG, "Playback session ended before it started; nothing to report")
+        }
     }
 
     private fun flushPendingProgress() {
@@ -207,7 +217,10 @@ class PlaybackReporter(
 
     private suspend fun process(command: ReportCommand) {
         val session = command.session
-        if (command is ReportCommand.Progress && session.stopped) return
+        if (!stillApplies(command, session)) {
+            Log.d(TAG, "Skipping a ${command::class.simpleName} report that no longer applies")
+            return
+        }
 
         val positionMs = command.positionMs
         val ticks = positionMs.coerceAtLeast(0L) * 10_000L
@@ -220,7 +233,8 @@ class PlaybackReporter(
                     positionTicks = ticks,
                     playSessionId = session.playSessionId,
                     canSeek = session.canSeek,
-                    playMethod = session.playMethod
+                    playMethod = session.playMethod,
+                    owner = session.owner
                 ).onFailure { error -> Log.w(TAG, "Playback start report failed (${error.javaClass.simpleName})") }
             }
 
@@ -232,7 +246,8 @@ class PlaybackReporter(
                     playSessionId = session.playSessionId,
                     isPaused = command.isPaused,
                     canSeek = session.canSeek,
-                    playMethod = session.playMethod
+                    playMethod = session.playMethod,
+                    owner = session.owner
                 ).onFailure { error -> Log.w(TAG, "Playback progress report failed (${error.javaClass.simpleName})") }
             }
 
@@ -244,7 +259,8 @@ class PlaybackReporter(
                             itemId = session.itemId,
                             mediaSourceId = session.mediaSourceId,
                             positionTicks = ticks,
-                            playSessionId = session.playSessionId
+                            playSessionId = session.playSessionId,
+                            owner = session.owner
                         )
                         result.onFailure { error -> Log.w(TAG, "Playback stop report failed (${error.javaClass.simpleName})") }
                         if (result.isSuccess) Log.d(TAG, "Playback stop report accepted by server")
@@ -252,6 +268,27 @@ class PlaybackReporter(
                 }
             }
         }
+    }
+
+    /**
+     * True while a queued command still describes something worth reporting.
+     *
+     * A command waits in the queue while a slow report is in flight, so the session
+     * it belongs to can end (the playback stopped) or be replaced (another account
+     * signed in) before its turn comes.
+     */
+    private fun stillApplies(command: ReportCommand, session: SessionInfo): Boolean {
+        val superseded = when (command) {
+            is ReportCommand.Progress -> session.stopped
+            is ReportCommand.Stop -> !session.hasStarted
+            is ReportCommand.Start -> false
+        }
+        return !superseded && isActiveOwner(session)
+    }
+
+    private fun isActiveOwner(session: SessionInfo): Boolean {
+        val owner = session.owner ?: return true
+        return playbackRepository.currentSessionIdentity() == owner
     }
 
     private sealed interface ReportCommand {

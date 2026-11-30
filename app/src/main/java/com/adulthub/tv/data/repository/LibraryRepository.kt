@@ -26,8 +26,18 @@ data class TvLibrary(
 data class TvItemsPage(
     val items: List<TvItem>,
     val totalRecordCount: Int,
-    val startIndex: Int
-)
+    val startIndex: Int,
+    /**
+     * Records the server returned for this page, before the client-side filters
+     * removed any of them. Paging has to advance by this number: advancing by
+     * [items] would request an already seen range again and hide the rest of the
+     * catalogue behind a page that the filter emptied.
+     */
+    val fetchedItemCount: Int = items.size
+) {
+    /** Offset of the next page: the server position advanced by the fetched records. */
+    val nextStartIndex: Int get() = startIndex + fetchedItemCount
+}
 
 internal fun itemSortBy(sortBy: String): String = when (sortBy.lowercase()) {
     "sortname", "name", "title" -> "title"
@@ -121,7 +131,8 @@ open class LibraryRepository(
             val page = TvItemsPage(
                 items = items,
                 totalRecordCount = response.totalCount,
-                startIndex = response.offset
+                startIndex = response.offset,
+                fetchedItemCount = response.items.size
             )
             Result.success(page)
         } catch (e: CancellationException) {

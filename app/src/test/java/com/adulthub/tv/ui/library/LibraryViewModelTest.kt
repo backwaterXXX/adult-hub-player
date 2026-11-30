@@ -162,6 +162,37 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `unwatched filter pages past a fully watched page`() = runTest(testDispatcher) {
+        // Every page of the catalogue is watched, so the filter hides all of them.
+        val playedItems = listOf(
+            TvItem(id = "played-1", title = "Played One", isPlayed = true),
+            TvItem(id = "played-2", title = "Played Two", isPlayed = true)
+        )
+        fakeLibraryRepository.itemsPageResult = Result.success(
+            TvItemsPage(items = playedItems, totalRecordCount = 10, startIndex = 0, fetchedItemCount = 2)
+        )
+        fakeLibraryRepository.itemsPages = (2..6 step 2).associateWith { offset ->
+            Result.success(
+                TvItemsPage(items = playedItems, totalRecordCount = 10, startIndex = offset, fetchedItemCount = 2)
+            )
+        }
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        fakeLibraryRepository.requestedStartIndexes.clear()
+
+        viewModel.toggleUnwatchedOnly()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value.allState
+        // Each attempt moved the server window forward instead of repeating the same range.
+        assertEquals(listOf(0, 2, 4, 6), fakeLibraryRepository.requestedStartIndexes)
+        assertEquals(8, state.nextStartIndex)
+        // Later pages may still match, so the grid keeps a way forward.
+        assertTrue(state.hasMore)
+        assertTrue(state.items.isEmpty())
+    }
+
+    @Test
     fun `setSort resets pagination and updates sort parameters`() = runTest(testDispatcher) {
         val viewModel = createViewModel()
 
@@ -369,6 +400,8 @@ class LibraryViewModelTest {
 
     private class FakeLibraryRepository : LibraryRepository(mockk(relaxed = true), mockk(relaxed = true)) {
         var itemsPageResult: Result<TvItemsPage> = Result.success(TvItemsPage(emptyList(), 0, 0))
+        var itemsPages: Map<Int, Result<TvItemsPage>> = emptyMap()
+        val requestedStartIndexes: MutableList<Int> = mutableListOf()
         var genreRequestCount = 0
         var lastGenreIds: List<UUID> = emptyList()
         var lastFilters: Set<ItemFilter> = emptySet()
@@ -412,7 +445,8 @@ class LibraryViewModelTest {
             lastMaxDuration = maxDuration
             lastQuality = quality
             itemsRequestCount += 1
-            return itemsPageResult
+            requestedStartIndexes += startIndex
+            return itemsPages[startIndex] ?: itemsPageResult
         }
 
         override suspend fun getRandomItemFiltered(

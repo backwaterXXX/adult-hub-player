@@ -1,6 +1,7 @@
 package com.adulthub.tv.ui.player
 
 import android.app.Application
+import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.TelegramProgressRecord
 import com.adulthub.tv.data.local.TelegramProgressStore
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -365,6 +367,63 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun `leaving before the resume answer stores nothing and reports the start once it plays`() = runTest(testDispatcher) {
+        fakeLibraryRepo.itemResult = Result.failure(RuntimeException("Not in Jellyfin"))
+        val tgStore = mockk<TelegramProgressStore>(relaxed = true)
+        coEvery { tgStore.getProgress("-1001188284602:100:12345") } returns TelegramProgressRecord(
+            providerVideoId = "-1001188284602:100:12345",
+            positionMs = 45_000L,
+            durationMs = 120_000L,
+            updatedAt = System.currentTimeMillis(),
+            title = "Test Channel Video"
+        )
+        val channelRepo = ChannelRepository(mockk(relaxed = true)).apply {
+            cacheVideo(
+                VideoDto(
+                    id = "-1001188284602:100:12345",
+                    providerVideoId = "-1001188284602:100:12345",
+                    title = "Test Channel Video",
+                    duration = 120.0
+                )
+            )
+        }
+        val viewModel = PlayerViewModel(
+            libraryRepository = fakeLibraryRepo,
+            playbackRepository = fakePlaybackRepo,
+            settingsDataStore = settingsDataStore,
+            playbackReporter = PlaybackReporter(fakePlaybackRepo, CoroutineScope(testDispatcher)),
+            channelRepository = channelRepo,
+            telegramProgressStore = tgStore,
+            context = context
+        )
+        viewModel.loadItem("-1001188284602:100:12345")
+        advanceUntilIdle()
+        val sessionId = viewModel.startReportingSession(
+            itemId = "-1001188284602:100:12345",
+            mediaSourceId = null,
+            playSessionId = null,
+            playMethod = PlayMethod.DIRECT_PLAY,
+            getCurrentPositionMs = { 0L },
+            getIsPaused = { true }
+        )
+
+        // The player is prepared and paused behind the resume dialog.
+        viewModel.onPlaybackReady(0L, canSeek = true, sessionId = sessionId)
+        runCurrent()
+        assertEquals(null, fakePlaybackRepo.lastReportedStartTicks)
+
+        // The viewer answered; the player now plays from the saved position.
+        viewModel.onResumeDialogHandled()
+        viewModel.updatePlaybackPosition(45_000L, isPlaying = true)
+        runCurrent()
+        assertEquals(45_000L * 10_000L, fakePlaybackRepo.lastReportedStartTicks)
+
+        viewModel.onExitPlayer(45_000L, sessionId)
+        advanceUntilIdle()
+        assertEquals(45_000L * 10_000L, fakePlaybackRepo.lastReportedStoppedTicks)
+    }
+
+    @Test
     fun `switching to a random video saves current telegram progress first`() = runTest(testDispatcher) {
         val videoId = "-1001188284602:100:12345"
         val telegramStore = mockk<TelegramProgressStore>(relaxed = true)
@@ -438,7 +497,8 @@ private class FakePlaybackRepository : PlaybackRepository(mockk(relaxed = true),
         positionTicks: Long,
         playSessionId: String?,
         canSeek: Boolean,
-        playMethod: PlayMethod
+        playMethod: PlayMethod,
+        owner: SessionIdentity?
     ): Result<Unit> {
         lastReportedStartTicks = positionTicks
         return Result.success(Unit)
@@ -453,7 +513,8 @@ private class FakePlaybackRepository : PlaybackRepository(mockk(relaxed = true),
         canSeek: Boolean,
         playMethod: PlayMethod,
         durationSeconds: Int?,
-        isPlayed: Boolean?
+        isPlayed: Boolean?,
+        owner: SessionIdentity?
     ): Result<Unit> {
         lastReportedProgressTicks = positionTicks
         return Result.success(Unit)
@@ -465,7 +526,8 @@ private class FakePlaybackRepository : PlaybackRepository(mockk(relaxed = true),
         positionTicks: Long,
         playSessionId: String?,
         durationSeconds: Int?,
-        isPlayed: Boolean?
+        isPlayed: Boolean?,
+        owner: SessionIdentity?
     ): Result<Unit> {
         lastReportedStoppedTicks = positionTicks
         return Result.success(Unit)

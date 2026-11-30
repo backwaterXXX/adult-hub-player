@@ -356,9 +356,10 @@ fun AllItemsTab(
                     }
 
                     state.isEmpty -> {
-                        Box(
+                        Column(
                             modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
                                 text = stringResource(
@@ -367,6 +368,16 @@ fun AllItemsTab(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = TextSecondary
                             )
+                            // A filter can empty every loaded page while later pages still
+                            // match, so the way forward stays reachable from an empty grid.
+                            if (state.hasMore) {
+                                TvSecondaryButton(
+                                    onClick = onLoadMore,
+                                    modifier = Modifier.padding(top = 16.dp).height(44.dp)
+                                ) {
+                                    Text(text = stringResource(R.string.library_load_more_movies))
+                                }
+                            }
                         }
                     }
 

@@ -79,6 +79,18 @@ fun MobileSearchScreen(
                         if (item.providerVideoId != null) onPlay(item.id) else onItem(item.id)
                     }
                 }
+                // The grid shows one page at a time; without this the rest of the
+                // matches never arrives on mobile.
+                if (state.hasMoreMovies) {
+                    item(key = "movies_more") {
+                        TextButton(
+                            onClick = vm::loadMoreMovies,
+                            enabled = !state.isLoadingMoreMovies
+                        ) {
+                            Text(stringResource(R.string.mobile_load_more))
+                        }
+                    }
+                }
             }
             if (state.actors.isNotEmpty()) {
                 item(key = "h_actors") { MobileSearchSectionHeader(stringResource(R.string.mobile_performers)) }

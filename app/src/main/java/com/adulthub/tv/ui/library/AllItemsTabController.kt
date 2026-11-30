@@ -133,7 +133,10 @@ internal class AllItemsTabController(
 
         val generation = allItemsGeneration
         val currentState = uiState.value.allState
-        val startIndex = if (reset) 0 else currentState.rawItems.size
+        // The offset follows the records the server returned, not the ones that
+        // survived the filters: a page the "unwatched" filter emptied still has to
+        // move the window forward.
+        val startIndex = if (reset) 0 else currentState.nextStartIndex
         if (!reset && (!currentState.hasMore || currentState.isLoadingMore)) return
         allItemsRequestInFlight = true
         allItemsLoadJob = scope.launch {
@@ -186,7 +189,8 @@ internal class AllItemsTabController(
                             state.allState.excludedTags,
                             state.allState.unwatchedOnly
                         )
-                        val hasMore = rawCombined.size < page.totalRecordCount
+                        val nextStartIndex = page.nextStartIndex
+                        val hasMore = nextStartIndex < page.totalRecordCount
                         if (filtered.isEmpty() && hasMore && autoFetchEmptyAttempts < 3) {
                             shouldAutoFetch = true
                         }
@@ -196,6 +200,7 @@ internal class AllItemsTabController(
                                 items = filtered,
                                 totalCount = page.totalRecordCount,
                                 startIndex = startIndex,
+                                nextStartIndex = nextStartIndex,
                                 isLoading = false,
                                 isLoadingMore = false,
                                 hasMore = hasMore

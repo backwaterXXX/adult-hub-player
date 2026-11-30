@@ -28,12 +28,44 @@ import okhttp3.Route
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
+/**
+ * Identifies one sign-in.
+ *
+ * A token refresh keeps the identity of the session that was refreshed, while a
+ * new sign-in produces a new one, also when the same account signs in again.
+ * Anything that outlives a single request is bound to it, so it cannot land in
+ * the account that signed in meanwhile.
+ */
+data class SessionIdentity(
+    val serverUrl: String,
+    val userId: String,
+    /** Increments with every sign-in of this client; a refresh keeps it. */
+    val generation: Long
+)
+
 data class ClientSession(
     val serverUrl: String,
     val accessToken: String,
     val userId: String,
     val username: String = "",
-    val refreshToken: String? = null
+    val refreshToken: String? = null,
+    val generation: Long = 0L
+) {
+    val identity: SessionIdentity
+        get() = SessionIdentity(serverUrl = serverUrl, userId = userId, generation = generation)
+}
+
+/**
+ * The session that built a request.
+ *
+ * OkHttp answers a 401 by replaying the request through the authenticator.
+ * Without the tag of the sending session a replay that arrives after another
+ * account signed in would carry the token of that account, so the tag keeps a
+ * replay inside the session that sent the request.
+ */
+internal data class RequestSessionTag(
+    val identity: SessionIdentity,
+    val accessToken: String
 )
 
 class AdultHubClientManager(
@@ -63,6 +95,9 @@ class AdultHubClientManager(
         const val DEVICE_ID_PREFERENCES = "device_identity"
         const val DEVICE_ID_KEY = "adulthub_device_id"
         const val MAX_CACHED_APIS = 8
+
+        /** Endpoints that must never be replayed through the authenticator. */
+        val AUTH_ENDPOINTS = listOf("/auth/login", "/auth/refresh", "/auth/revoke")
     }
 
     private val sessionRejectionStream = MutableSharedFlow<String>(
@@ -75,6 +110,10 @@ class AdultHubClientManager(
 
     @Volatile
     private var sessionRef: ClientSession? = null
+
+    /** Increments with every sign-in; only touched while holding the session lock. */
+    @Volatile
+    private var sessionGeneration = 0L
 
     val currentSession: ClientSession?
         get() = sessionRef
@@ -112,95 +151,154 @@ class AdultHubClientManager(
         .build()
 
     private val authenticator: Authenticator = Authenticator { _: Route?, response: Response ->
-        if (responseCount(response) >= 2) {
-            return@Authenticator null
-        }
+        retryRequestAfterUnauthorized(response)
+    }
+
+    /**
+     * Decides whether a request that was answered with 401 may be replayed.
+     *
+     * The replay stays inside the session that sent the request. A 401 can
+     * arrive after a refresh of that session (the replay then carries the fresh
+     * token) or after another account signed in (the request is dropped instead
+     * of being replayed with the token of the new account, which would let a
+     * write of the previous user land in the new one).
+     */
+    internal fun retryRequestAfterUnauthorized(response: Response): Request? {
+        if (!mayReplay(response)) return null
+        return synchronized(tokenRefreshLock) { replayInsideActiveSession(response) }
+    }
+
+    /** True while this client may send the request a second time at all. */
+    private fun mayReplay(response: Response): Boolean {
         val requestPath = response.request.url.encodedPath
-        if (requestPath.endsWith("/auth/login") || requestPath.endsWith("/auth/refresh") || requestPath.endsWith("/auth/revoke")) {
-            return@Authenticator null
-        }
+        val activeOrigin = sessionRef?.serverUrl ?: return false
+        return responseCount(response) < 2 &&
+            AUTH_ENDPOINTS.none { requestPath.endsWith(it) } &&
+            activeOrigin.isNotBlank() &&
+            ImageTokenOriginPolicy.allows(response.request.url.toString(), listOf(activeOrigin))
+    }
 
-        val snapshot = sessionRef ?: return@Authenticator null
-        val activeOrigin = snapshot.serverUrl
-        if (activeOrigin.isBlank() || !ImageTokenOriginPolicy.allows(response.request.url.toString(), listOf(activeOrigin))) {
-            return@Authenticator null
-        }
-
-        synchronized(tokenRefreshLock) {
-            val sentAuth = response.request.header("Authorization")
-            val sentToken = sentAuth?.removePrefix("Bearer ")?.trim()
-            val latest = sessionRef
-
-            if (latest != null && sentToken != null && latest.accessToken != sentToken) {
-                return@Authenticator response.request.newBuilder()
-                    .header("Authorization", "Bearer ${latest.accessToken}")
-                    .build()
-            }
-
-            val refreshToken = latest?.refreshToken
-            if (refreshToken.isNullOrBlank()) {
-                if (sentToken != null) {
-                    sessionRejectionStream.tryEmit(sentToken)
-                }
-                return@Authenticator null
-            }
-
-            val refreshUrl = activeOrigin.trimEnd('/') + "/api/v1/auth/refresh"
-            val refreshBody = json.encodeToString(AuthRefreshRequestDto.serializer(), AuthRefreshRequestDto(refreshToken))
-                .toRequestBody("application/json".toMediaType())
-            val refreshRequest = Request.Builder()
-                .url(refreshUrl)
-                .post(refreshBody)
-                .build()
-
-            val refreshResponse = try {
-                refreshHttpClient.newCall(refreshRequest).execute()
-            } catch (e: Exception) {
-                // Transient network/IO error: retain session, do NOT emit rejection
-                return@Authenticator null
-            }
-
-            refreshResponse.use { resp ->
-                if (resp.isSuccessful) {
-                    val bodyStr = resp.body.string()
-                    // A 2xx body that is not valid JSON (a captive portal answering the refresh
-                    // URL, a truncated response) must degrade like a transient failure and
-                    // retain the session, not fail the in-flight request with an exception.
-                    val refreshed = runCatching {
-                        json.decodeFromString(AuthRefreshResponseDto.serializer(), bodyStr)
-                    }.getOrNull() ?: return@Authenticator null
-                    val oldToken = latest.accessToken
-                    val updated = updateTokensIfMatches(oldToken, refreshed.accessToken, refreshed.refreshToken)
-                    if (updated) {
-                        authDataStore?.let { store ->
-                            // The write is token-match guarded, so it can leave the OkHttp
-                            // thread: a logout or a newer login wins the race instead of every
-                            // waiting request stalling behind tokenRefreshLock on disk I/O.
-                            persistenceScope.launch {
-                                store.updateTokensIfOldTokenMatches(oldToken, refreshed.accessToken, refreshed.refreshToken)
-                            }
-                        }
-                    }
-                    return@Authenticator response.request.newBuilder()
-                        .header("Authorization", "Bearer ${refreshed.accessToken}")
-                        .build()
-                } else {
-                    val code = resp.code
-                    // Transient 5xx: retain session!
-                    if (code >= 500) {
-                        return@Authenticator null
-                    }
-                    // 400 / 401 / 403: token expired / revoked / rejected
-                    if (code == 400 || code == 401 || code == 403) {
-                        if (sentToken != null) {
-                            sessionRejectionStream.tryEmit(sentToken)
-                        }
-                    }
-                    return@Authenticator null
-                }
-            }
+    /** Replays the request only when it belongs to the sign-in that is active now. */
+    private fun replayInsideActiveSession(response: Response): Request? {
+        val latest = sessionRef ?: return null
+        val sentTag = response.request.tag(RequestSessionTag::class.java)
+        val sentToken = sentTag?.accessToken ?: headerToken(response.request)
+        return if (belongsToLatestSignIn(sentTag, sentToken, latest)) {
+            responseWithFreshSession(response.request, latest, sentTag, sentToken)
+        } else {
+            null
         }
     }
+
+    /**
+     * A tagged request belongs to the session whose tag it carries. A request
+     * without a tag can only be replayed with the token it was sent with, because
+     * nothing else proves which sign-in built it.
+     */
+    private fun belongsToLatestSignIn(
+        sentTag: RequestSessionTag?,
+        sentToken: String?,
+        latest: ClientSession
+    ): Boolean = sentTag?.let { it.identity.generation == latest.generation }
+        ?: (sentToken == null || sentToken == latest.accessToken)
+
+    private fun responseWithFreshSession(
+        request: Request,
+        latest: ClientSession,
+        sentTag: RequestSessionTag?,
+        sentToken: String?
+    ): Request? = if (sentTag != null && sentToken != null && latest.accessToken != sentToken) {
+        // The token was refreshed while this request was in flight; the same
+        // session retries with the fresh token.
+        request.newBuilder()
+            .header("Authorization", "Bearer ${latest.accessToken}")
+            .build()
+    } else {
+        refreshAndReplay(request, latest, sentToken)
+    }
+
+    private fun refreshAndReplay(request: Request, latest: ClientSession, sentToken: String?): Request? {
+        val refreshToken = latest.refreshToken
+        if (refreshToken.isNullOrBlank()) {
+            sentToken?.let { sessionRejectionStream.tryEmit(it) }
+            return null
+        }
+        return executeRefresh(request, latest, refreshToken, sentToken)
+    }
+
+    private fun executeRefresh(
+        request: Request,
+        latest: ClientSession,
+        refreshToken: String,
+        sentToken: String?
+    ): Request? {
+        val refreshRequest = Request.Builder()
+            .url(latest.serverUrl.trimEnd('/') + "/api/v1/auth/refresh")
+            .post(
+                json.encodeToString(AuthRefreshRequestDto.serializer(), AuthRefreshRequestDto(refreshToken))
+                    .toRequestBody("application/json".toMediaType())
+            )
+            .build()
+        val refreshResponse = try {
+            refreshHttpClient.newCall(refreshRequest).execute()
+        } catch (e: Exception) {
+            // Transient network/IO error: retain session, do NOT emit rejection
+            return null
+        }
+        return refreshResponse.use { resp -> replayWithRefreshedTokens(request, latest, resp, sentToken) }
+    }
+
+    private fun replayWithRefreshedTokens(
+        request: Request,
+        latest: ClientSession,
+        response: Response,
+        sentToken: String?
+    ): Request? = if (response.isSuccessful) {
+        applyRefreshedTokens(latest, response)?.let { accessToken ->
+            request.newBuilder()
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+        }
+    } else {
+        rejectSessionIfRevoked(response.code, sentToken)
+        null
+    }
+
+    /** Stores the refreshed tokens and returns the access token the replay has to use. */
+    private fun applyRefreshedTokens(latest: ClientSession, response: Response): String? {
+        // A 2xx body that is not valid JSON (a captive portal answering the refresh
+        // URL, a truncated response) must degrade like a transient failure and
+        // retain the session, not fail the in-flight request with an exception.
+        val refreshed = runCatching {
+            json.decodeFromString(AuthRefreshResponseDto.serializer(), response.body.string())
+        }.getOrNull() ?: return null
+        val oldToken = latest.accessToken
+        if (updateTokensIfMatches(oldToken, refreshed.accessToken, refreshed.refreshToken)) {
+            authDataStore?.let { store ->
+                // The write is token-match guarded, so it can leave the OkHttp
+                // thread: a logout or a newer login wins the race instead of every
+                // waiting request stalling behind tokenRefreshLock on disk I/O.
+                persistenceScope.launch {
+                    store.updateTokensIfOldTokenMatches(oldToken, refreshed.accessToken, refreshed.refreshToken)
+                }
+            }
+        }
+        return refreshed.accessToken
+    }
+
+    /**
+     * Reports a session the server refused, so the listener can sign it out.
+     *
+     * A transient 5xx keeps the session: the token was not rejected, the server
+     * could not answer.
+     */
+    private fun rejectSessionIfRevoked(code: Int, sentToken: String?) {
+        val revoked = code == 400 || code == 401 || code == 403
+        if (revoked && sentToken != null) sessionRejectionStream.tryEmit(sentToken)
+    }
+
+    /** The access token of a request, without the scheme. */
+    private fun headerToken(request: Request): String? = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
 
     private fun responseCount(response: Response): Int {
         var result = 1
@@ -228,6 +326,14 @@ class AdultHubClientManager(
                 ImageTokenOriginPolicy.allows(requestUrl, listOf(activeOrigin))
 
             val reqBuilder = request.newBuilder()
+            if (session != null) {
+                // Remember the session that builds this request, so a 401 that arrives
+                // after another sign-in is not replayed with the new account's token.
+                reqBuilder.tag(
+                    RequestSessionTag::class.java,
+                    RequestSessionTag(session.identity, session.accessToken)
+                )
+            }
             if (mayCarryToken && request.header("Authorization") == null) {
                 reqBuilder.header("Authorization", "Bearer $token")
             }
@@ -261,7 +367,20 @@ class AdultHubClientManager(
                     val req = if (original.header("Authorization") == null &&
                         ImageTokenOriginPolicy.allows(reqUrl, listOf(normalizedUrl))
                     ) {
-                        original.newBuilder().header("Authorization", "Bearer $accessToken").build()
+                        // A client built for an explicit token belongs to the session that
+                        // token came from, not to whatever session is active at retry time.
+                        val activeSession = sessionRef?.takeIf { it.accessToken == accessToken }
+                        original.newBuilder()
+                            .header("Authorization", "Bearer $accessToken")
+                            .apply {
+                                if (activeSession != null) {
+                                    tag(
+                                        RequestSessionTag::class.java,
+                                        RequestSessionTag(activeSession.identity, accessToken)
+                                    )
+                                }
+                            }
+                            .build()
                     } else {
                         original
                     }
@@ -298,14 +417,25 @@ class AdultHubClientManager(
         refreshToken: String? = null
     ) {
         val cleanUrl = serverUrl.trim().trimEnd('/')
+        sessionGeneration += 1
         sessionRef = ClientSession(
             serverUrl = cleanUrl,
             accessToken = accessToken,
             userId = userId,
             username = username,
-            refreshToken = refreshToken
+            refreshToken = refreshToken,
+            generation = sessionGeneration
         )
     }
+
+    /**
+     * The sign-in that is active now.
+     *
+     * A token refresh keeps the identity, so work bound to it (a queued playback
+     * report, an in-flight request) stays valid; a new sign-in replaces it, so
+     * that work is dropped instead of landing in the next account.
+     */
+    fun currentSessionIdentity(): SessionIdentity? = sessionRef?.identity
 
     @Synchronized
     fun updateTokensIfMatches(

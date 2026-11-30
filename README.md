@@ -123,7 +123,13 @@ If your **Adult Hub** server runs on a different local network, on a remote serv
 <details>
 <summary><strong>Does this app send my personal data or viewing history anywhere?</strong></summary>
 <br>
-No. Adult Hub communicates only with the server addresses you explicitly enter (your Adult Hub instance and your optional Resolver proxy). There are no third-party trackers, no analytics SDKs, and no telemetry. Playback history, search history, and credentials are stored on your device and credentials are protected by the Android KeyStore.
+There are no third-party trackers, no analytics SDKs, and no telemetry. The app talks to three kinds of hosts, and only these:
+<ul>
+<li><strong>Your Adult Hub server</strong> (the address you enter): sign-in, catalogue, search, favourites, and the watch progress it keeps in sync. Every progress report (position, played flag) is sent to that server under your account, so a video started on the TV can be resumed on a phone with the same login. The server therefore stores viewing progress; a search query reaches it as a request parameter, while the list of your recent queries stays on the device.</li>
+<li><strong>Your optional Resolver proxy</strong>: channel playlists and video streams.</li>
+<li><strong>GitHub</strong> (<code>api.github.com</code>): the update check, which asks for the latest release of this project at most once a day while automatic updates are enabled. It carries no account data and no viewing data, and can be switched off in Settings.</li>
+</ul>
+Stored on the device only: watch history, search history, saved channel progress, hidden channels and excluded tags, and the saved session. Credentials and access tokens are encrypted with the Android KeyStore, and the user-scoped data is namespaced per account, so signing in as someone else does not expose the previous account's history.
 </details>
 
 <details>

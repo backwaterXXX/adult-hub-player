@@ -31,6 +31,8 @@ data class AllItemsTabState(
     val excludedTags: Set<String> = emptySet(),
     val totalCount: Int = 0,
     val startIndex: Int = 0,
+    /** Server offset of the next page; it advances by the fetched, not the filtered, records. */
+    val nextStartIndex: Int = 0,
     val pageSize: Int = 40,
     val isLoading: Boolean = false,
     val isLoadingMore: Boolean = false,

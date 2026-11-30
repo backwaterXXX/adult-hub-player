@@ -1,6 +1,7 @@
 package com.adulthub.tv.data.repository
 
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.api.WatchProgressUpdateDto
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.PlayMethod
@@ -42,6 +43,18 @@ open class PlaybackRepository(
         itemDurations.clear()
         itemPlayedStatus.clear()
     }
+
+    /**
+     * The sign-in that is active now.
+     *
+     * A refresh keeps the identity, so a long-running playback is not cut off by
+     * a token refresh; a new sign-in replaces it, so its queued reports are
+     * dropped instead of being written into the next account.
+     */
+    open fun currentSessionIdentity(): SessionIdentity? = clientManager.currentSessionIdentity()
+
+    /** True while the given owner still is the active sign-in. */
+    private fun isActiveOwner(owner: SessionIdentity?): Boolean = owner == null || owner == currentSessionIdentity()
 
     open suspend fun resolvePlaybackInfo(
         item: TvItem,
@@ -168,7 +181,8 @@ open class PlaybackRepository(
         positionTicks: Long = 0L,
         playSessionId: String? = null,
         canSeek: Boolean,
-        playMethod: PlayMethod
+        playMethod: PlayMethod,
+        owner: SessionIdentity? = null
     ): Result<Unit> = Result.success(Unit)
 
     open suspend fun reportPlaybackProgress(
@@ -180,13 +194,17 @@ open class PlaybackRepository(
         canSeek: Boolean,
         playMethod: PlayMethod,
         durationSeconds: Int? = null,
-        isPlayed: Boolean? = null
+        isPlayed: Boolean? = null,
+        owner: SessionIdentity? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         capturePlaybackResult {
             if (itemId.isBlank()) {
                 // Without a video id there is nothing to report; local progress is still kept.
                 return@capturePlaybackResult
             }
+            // The report belongs to the account that started the playback. An account
+            // switch in the meantime must not turn it into a write of the next user.
+            if (!isActiveOwner(owner)) return@capturePlaybackResult
             val api = clientManager.getApiOrNull() ?: return@capturePlaybackResult
             val posSeconds = (positionTicks / 10_000_000L).toInt()
             val duration = durationSeconds ?: itemDurations[itemId] ?: 0
@@ -213,13 +231,17 @@ open class PlaybackRepository(
         positionTicks: Long,
         playSessionId: String? = null,
         durationSeconds: Int? = null,
-        isPlayed: Boolean? = null
+        isPlayed: Boolean? = null,
+        owner: SessionIdentity? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         capturePlaybackResult {
             if (itemId.isBlank()) {
                 // Without a video id there is nothing to report; local progress is still kept.
                 return@capturePlaybackResult
             }
+            // The final write of a playback that belongs to the previous account is
+            // dropped instead of storing that position on the new account.
+            if (!isActiveOwner(owner)) return@capturePlaybackResult
             val api = clientManager.getApiOrNull() ?: return@capturePlaybackResult
             val posSeconds = (positionTicks / 10_000_000L).toInt()
             val duration = durationSeconds ?: itemDurations[itemId] ?: 0

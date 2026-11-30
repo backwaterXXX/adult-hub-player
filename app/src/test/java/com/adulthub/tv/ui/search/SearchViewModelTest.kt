@@ -2,6 +2,7 @@ package com.adulthub.tv.ui.search
 
 import android.app.Application
 import com.adulthub.tv.data.local.AccountKeyProvider
+import com.adulthub.tv.data.local.PreferenceWriteException
 import com.adulthub.tv.data.local.SearchHistoryStore
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.ItemFilter
@@ -152,6 +153,80 @@ class SearchViewModelTest {
         assertEquals(4, state.moviesTotalCount)
         assertFalse(state.isLoadingMoreMovies)
         assertEquals(listOf(0, 2), fakeLibraryRepository.requestedOffsets)
+    }
+
+    @Test
+    fun `loadMoreMovies advances by the fetched page when a page adds no new card`() = runTest(testDispatcher) {
+        val first = TvItem(id = "movie-1", title = "First")
+        val second = TvItem(id = "movie-2", title = "Second")
+        fakeLibraryRepository.itemsResult = Result.success(
+            TvItemsPage(items = listOf(first, second), totalRecordCount = 5, startIndex = 0)
+        )
+        // The next page repeats the two known cards, so it adds nothing to the grid.
+        fakeLibraryRepository.itemsPages = mapOf(
+            2 to Result.success(
+                TvItemsPage(
+                    items = listOf(first, second),
+                    totalRecordCount = 5,
+                    startIndex = 2,
+                    fetchedItemCount = 2
+                )
+            ),
+            4 to Result.success(
+                TvItemsPage(
+                    items = listOf(TvItem(id = "movie-3", title = "Third")),
+                    totalRecordCount = 5,
+                    startIndex = 4,
+                    fetchedItemCount = 1
+                )
+            )
+        )
+
+        val viewModel = SearchViewModel(
+            libraryRepository = fakeLibraryRepository,
+            personRepository = fakePersonRepository,
+            settingsDataStore = settingsDataStore,
+            context = context
+        )
+        viewModel.onQueryChanged("Action")
+        advanceTimeBy(300L)
+        advanceUntilIdle()
+
+        viewModel.loadMoreMovies()
+        advanceUntilIdle()
+        assertEquals(listOf("movie-1", "movie-2"), viewModel.uiState.value.movies.map { it.id })
+        assertTrue(viewModel.uiState.value.hasMoreMovies)
+
+        viewModel.loadMoreMovies()
+        advanceUntilIdle()
+
+        assertEquals(listOf(0, 2, 4), fakeLibraryRepository.requestedOffsets)
+        assertEquals(listOf("movie-1", "movie-2", "movie-3"), viewModel.uiState.value.movies.map { it.id })
+        assertFalse(viewModel.uiState.value.hasMoreMovies)
+    }
+
+    @Test
+    fun `a failed history write still publishes the results`() = runTest(testDispatcher) {
+        fakeLibraryRepository.itemsResult = Result.success(
+            TvItemsPage(items = listOf(sampleMovie), totalRecordCount = 1, startIndex = 0)
+        )
+        val viewModel = SearchViewModel(
+            libraryRepository = fakeLibraryRepository,
+            personRepository = fakePersonRepository,
+            settingsDataStore = settingsDataStore,
+            searchHistoryStore = FailingSearchHistoryStore(),
+            context = context
+        )
+
+        viewModel.onQueryChanged("Action")
+        advanceTimeBy(300L)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isSearching)
+        assertTrue(state.hasSearched)
+        assertEquals(listOf("movie-1"), state.movies.map { it.id })
+        assertNull(state.errorMessage)
     }
 
     @Test
@@ -326,6 +401,20 @@ private class FakeSearchHistoryStore :
     override suspend fun recordQuery(query: String, accountKey: String?) {
         recordedQueries.add(query)
     }
+}
+
+private val writeFailure = PreferenceWriteException(
+    "The preference could not be stored",
+    java.io.IOException("disk full")
+)
+
+private class FailingSearchHistoryStore :
+    SearchHistoryStore(
+        context = mockk(relaxed = true),
+        accountKeyProvider = AccountKeyProvider.ANONYMOUS,
+        dataStore = mockk(relaxed = true)
+    ) {
+    override suspend fun recordQuery(query: String, accountKey: String?): Unit = throw writeFailure
 }
 
 private class FakeSearchLibraryRepo : LibraryRepository(mockk(relaxed = true), mockk(relaxed = true)) {

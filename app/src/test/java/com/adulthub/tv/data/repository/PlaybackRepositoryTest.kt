@@ -4,6 +4,7 @@ import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.PlaybackDescriptorDto
 import com.adulthub.tv.data.api.PlaybackRenditionDto
+import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.PlayMethod
 import com.adulthub.tv.data.model.TvItem
@@ -190,6 +191,56 @@ class PlaybackRepositoryTest {
         assertTrue(result.isSuccess)
         coVerify(exactly = 1) {
             mockApi.putWatchProgress(videoId = canonicalId, body = any())
+        }
+    }
+
+    @Test
+    fun `a report of a session that ended is not written into the next account`() = runTest {
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        val mockApi = mockk<AdultHubApi>(relaxed = true)
+
+        every { clientManager.getApiOrNull() } returns mockApi
+        // The next account is signed in while the report of the previous one waits.
+        every { clientManager.currentSessionIdentity() } returns
+            SessionIdentity("https://adulthub.example.com", "user-b", generation = 2)
+
+        val repository = PlaybackRepository(clientManager, settingsDataStore)
+        val result = repository.reportPlaybackStopped(
+            itemId = "video-123",
+            mediaSourceId = null,
+            positionTicks = 20L * 10_000_000L,
+            owner = SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+        )
+
+        assertTrue(result.isSuccess)
+        coVerify(exactly = 0) { mockApi.putWatchProgress(any(), any()) }
+    }
+
+    @Test
+    fun `a report of the running session reaches the server`() = runTest {
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        val mockApi = mockk<AdultHubApi>(relaxed = true)
+
+        every { clientManager.getApiOrNull() } returns mockApi
+        // A token refresh keeps the identity of the session, so the report still counts.
+        every { clientManager.currentSessionIdentity() } returns
+            SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+
+        val repository = PlaybackRepository(clientManager, settingsDataStore)
+        repository.reportPlaybackStopped(
+            itemId = "video-123",
+            mediaSourceId = null,
+            positionTicks = 20L * 10_000_000L,
+            owner = SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+        )
+
+        coVerify(exactly = 1) {
+            mockApi.putWatchProgress(
+                videoId = "video-123",
+                body = match { it.positionSeconds == 20 }
+            )
         }
     }
 

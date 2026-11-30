@@ -1,5 +1,6 @@
 package com.adulthub.tv.player
 
+import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.model.PlayMethod
 import com.adulthub.tv.data.model.PlaybackInfo
 import com.adulthub.tv.data.model.TvItem
@@ -79,6 +80,7 @@ class PlaybackReporterTest {
             getCurrentPositionMs = { 10_000L },
             getIsPaused = { false }
         )
+        reporter.reportStart(0L, canSeek = true)
 
         reporter.stopSession(10_000L)
         runCurrent()
@@ -155,9 +157,69 @@ class PlaybackReporterTest {
         assertEquals(3_000L * 10_000L, fakePlaybackRepo.lastReportedProgressTicks)
         assertEquals(4_000L * 10_000L, fakePlaybackRepo.lastReportedStoppedTicks)
     }
+
+    @Test
+    fun `a queued report of a session that ended is not written into the next account`() = runTest(testDispatcher) {
+        val accountA = SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+        fakePlaybackRepo.activeIdentity = accountA
+        val progressGate = CompletableDeferred<Unit>()
+        fakePlaybackRepo.progressGate = progressGate
+        val reporter = PlaybackReporter(fakePlaybackRepo, CoroutineScope(testDispatcher))
+
+        reporter.startSession(
+            itemId = "movie-123",
+            mediaSourceId = "ms-1",
+            playSessionId = "ps-1",
+            playMethod = PlayMethod.DIRECT_PLAY,
+            getCurrentPositionMs = { 0L },
+            getIsPaused = { false }
+        )
+        reporter.reportStart(0L, canSeek = true)
+        runCurrent()
+
+        // The queue is held by a slow progress report of the first account.
+        reporter.reportProgressNow(1_000L, isPaused = false)
+        advanceTimeBy(500L)
+        runCurrent()
+
+        // Another account signs in while that report is still in flight.
+        fakePlaybackRepo.activeIdentity = SessionIdentity("https://adulthub.example.com", "user-b", generation = 2)
+
+        reporter.stopSession(2_000L)
+        progressGate.complete(Unit)
+        advanceUntilIdle()
+
+        // The queued stop belongs to the signed-out session, so it is dropped.
+        assertEquals(null, fakePlaybackRepo.lastReportedStoppedTicks)
+        assertEquals(1, fakePlaybackRepo.progressReportCount)
+        assertEquals(accountA, fakePlaybackRepo.lastOwner)
+    }
+
+    @Test
+    fun `closing a playback before the resume choice reports nothing`() = runTest(testDispatcher) {
+        val reporter = PlaybackReporter(fakePlaybackRepo, CoroutineScope(testDispatcher))
+
+        // The player is prepared and paused behind the resume dialog: no start yet.
+        reporter.startSession(
+            itemId = "movie-123",
+            mediaSourceId = "ms-1",
+            playSessionId = "ps-1",
+            playMethod = PlayMethod.DIRECT_PLAY,
+            getCurrentPositionMs = { 0L },
+            getIsPaused = { true }
+        )
+
+        reporter.stopSession(0L)
+        advanceUntilIdle()
+
+        assertEquals(null, fakePlaybackRepo.lastReportedStartTicks)
+        assertEquals(null, fakePlaybackRepo.lastReportedStoppedTicks)
+    }
 }
 
 private class FakePlaybackReporterRepo : PlaybackRepository(mockk(relaxed = true), mockk(relaxed = true)) {
+    var activeIdentity: SessionIdentity? = null
+    var lastOwner: SessionIdentity? = null
     var lastReportedItemId: String? = null
     var lastReportedStartTicks: Long? = null
     var lastReportedProgressTicks: Long? = null
@@ -165,16 +227,20 @@ private class FakePlaybackReporterRepo : PlaybackRepository(mockk(relaxed = true
     var progressReportCount = 0
     var progressGate: CompletableDeferred<Unit>? = null
 
+    override fun currentSessionIdentity(): SessionIdentity? = activeIdentity
+
     override suspend fun reportPlaybackStart(
         itemId: String,
         mediaSourceId: String?,
         positionTicks: Long,
         playSessionId: String?,
         canSeek: Boolean,
-        playMethod: PlayMethod
+        playMethod: PlayMethod,
+        owner: SessionIdentity?
     ): Result<Unit> {
         lastReportedItemId = itemId
         lastReportedStartTicks = positionTicks
+        lastOwner = owner
         return Result.success(Unit)
     }
 
@@ -187,12 +253,14 @@ private class FakePlaybackReporterRepo : PlaybackRepository(mockk(relaxed = true
         canSeek: Boolean,
         playMethod: PlayMethod,
         durationSeconds: Int?,
-        isPlayed: Boolean?
+        isPlayed: Boolean?,
+        owner: SessionIdentity?
     ): Result<Unit> {
         progressGate?.await()
         progressReportCount += 1
         lastReportedItemId = itemId
         lastReportedProgressTicks = positionTicks
+        lastOwner = owner
         return Result.success(Unit)
     }
 
@@ -202,10 +270,12 @@ private class FakePlaybackReporterRepo : PlaybackRepository(mockk(relaxed = true
         positionTicks: Long,
         playSessionId: String?,
         durationSeconds: Int?,
-        isPlayed: Boolean?
+        isPlayed: Boolean?,
+        owner: SessionIdentity?
     ): Result<Unit> {
         lastReportedItemId = itemId
         lastReportedStoppedTicks = positionTicks
+        lastOwner = owner
         return Result.success(Unit)
     }
 }

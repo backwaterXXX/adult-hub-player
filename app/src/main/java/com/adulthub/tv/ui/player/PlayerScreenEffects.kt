@@ -81,7 +81,9 @@ internal fun PlayerPlaybackEffects(
             viewModel.resolveFreshStreamUrl(itemId)
         }
         playerManager.onPlaybackReady = { posMs ->
-            viewModel.playbackReporter.reportStart(
+            // The player can be ready while the resume dialog still waits for its
+            // answer; the view model keeps the start until the viewer decides.
+            viewModel.onPlaybackReady(
                 positionMs = posMs,
                 canSeek = playerManager.exoPlayer.isCurrentMediaItemSeekable,
                 sessionId = getReportingSessionId()
@@ -151,10 +153,14 @@ internal fun PlayerPlaybackEffects(
     }
 
     // Track the position for the view model without touching Compose state, so the 1 Hz
-    // updates never recompose this screen.
+    // updates never recompose this screen. The same tick reports a start that was held
+    // back by the resume dialog once the playback really plays.
     LaunchedEffect(playerManager) {
         while (true) {
-            viewModel.updatePlaybackPosition(playerManager.currentPositionMs.value)
+            viewModel.updatePlaybackPosition(
+                positionMs = playerManager.currentPositionMs.value,
+                isPlaying = playerManager.isPlaying.value
+            )
             delay(1_000L)
         }
     }

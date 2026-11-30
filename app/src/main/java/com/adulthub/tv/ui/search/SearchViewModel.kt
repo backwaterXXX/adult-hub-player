@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.R
+import com.adulthub.tv.data.local.PreferenceWriteException
 import com.adulthub.tv.data.local.SearchHistoryStore
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.TvItem
@@ -12,7 +13,9 @@ import com.adulthub.tv.data.repository.ChannelRepository
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.PersonRepository
 import com.adulthub.tv.data.resolver.VideoDto
+import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.ui.components.userFacingMessage
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -40,16 +43,25 @@ data class SearchUiState(
     val hasSearched: Boolean = false,
     val recentQueries: List<String> = emptyList(),
     val moviesTotalCount: Int = 0,
+    /**
+     * Server offset of the next movies page.
+     *
+     * It follows the records the server returned, so it stays correct after the
+     * grid drops duplicates: a page that adds no new card still moves the window.
+     */
+    val nextMoviesOffset: Int = 0,
     val isLoadingMoreMovies: Boolean = false,
     val moviesLimit: Int = SEARCH_PAGE_SIZE
 ) {
     /** True while the movies grid can still append another page. */
     val hasMoreMovies: Boolean
-        get() = movies.isNotEmpty() && moviesTotalCount > movies.size
+        get() = nextMoviesOffset < moviesTotalCount
 }
 
 /** One page of the search result groups; the movies grid appends further pages. */
 const val SEARCH_PAGE_SIZE = 30
+
+private const val SEARCH_TAG = "SearchViewModel"
 
 @OptIn(FlowPreview::class)
 class SearchViewModel(
@@ -136,6 +148,7 @@ class SearchViewModel(
                 channelVideos = emptyList(),
                 errorMessage = null,
                 moviesTotalCount = 0,
+                nextMoviesOffset = 0,
                 isLoadingMoreMovies = false
             )
         }
@@ -174,6 +187,7 @@ class SearchViewModel(
                                 state.copy(
                                     movies = movies,
                                     moviesTotalCount = page.totalRecordCount,
+                                    nextMoviesOffset = page.nextStartIndex,
                                     moviesLimit = SEARCH_PAGE_SIZE,
                                     isLoadingMoreMovies = false
                                 )
@@ -241,7 +255,17 @@ class SearchViewModel(
         // history nor clears the spinner of the search the user is waiting for.
         if (searchTerm != _query.value) return
 
-        searchHistoryStore?.recordQuery(searchTerm, accountKey)
+        // A failed history write must not keep the results off the screen, and a
+        // cancelled search must stop here like every other suspended step.
+        try {
+            searchHistoryStore?.recordQuery(searchTerm, accountKey)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: IOException) {
+            Log.w(SEARCH_TAG, "The search query could not be stored (${error.javaClass.simpleName})")
+        } catch (error: PreferenceWriteException) {
+            Log.w(SEARCH_TAG, "The search query could not be stored (${error.javaClass.simpleName})")
+        }
         if (searchTerm != _query.value) return
 
         _uiState.update {
@@ -269,7 +293,7 @@ class SearchViewModel(
             val libraryId = settingsDataStore.selectedLibraryId.firstOrNull()
             val result = libraryRepository.getItems(
                 parentId = libraryId,
-                startIndex = state.movies.size,
+                startIndex = state.nextMoviesOffset,
                 searchTerm = searchTerm,
                 limit = SEARCH_PAGE_SIZE
             )
@@ -285,6 +309,7 @@ class SearchViewModel(
                                     it.providerVideoId?.ifBlank { null } ?: it.id
                                 },
                                 moviesTotalCount = page.totalRecordCount,
+                                nextMoviesOffset = page.nextStartIndex,
                                 isLoadingMoreMovies = false
                             )
                         }

@@ -1,6 +1,7 @@
 package com.adulthub.tv.ui.player
 
 import android.app.Application
+import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.TelegramProgressRecord
 import com.adulthub.tv.data.local.TelegramProgressStore
@@ -305,7 +306,8 @@ private class FakeLifecyclePlaybackRepository : PlaybackRepository(mockk(relaxed
         positionTicks: Long,
         playSessionId: String?,
         canSeek: Boolean,
-        playMethod: PlayMethod
+        playMethod: PlayMethod,
+        owner: SessionIdentity?
     ): Result<Unit> = Result.success(Unit)
 
     override suspend fun reportPlaybackStopped(
@@ -314,7 +316,8 @@ private class FakeLifecyclePlaybackRepository : PlaybackRepository(mockk(relaxed
         positionTicks: Long,
         playSessionId: String?,
         durationSeconds: Int?,
-        isPlayed: Boolean?
+        isPlayed: Boolean?,
+        owner: SessionIdentity?
     ): Result<Unit> = Result.success(Unit)
 
     override suspend fun resolvePlaybackInfo(item: TvItem, variantId: String?): Result<PlaybackInfo> = playbackInfoResult ?: Result.success(
@@ -335,7 +338,8 @@ private class FakeLifecyclePlaybackRepository : PlaybackRepository(mockk(relaxed
         canSeek: Boolean,
         playMethod: PlayMethod,
         durationSeconds: Int?,
-        isPlayed: Boolean?
+        isPlayed: Boolean?,
+        owner: SessionIdentity?
     ): Result<Unit> {
         lastReportedProgressTicks = positionTicks
         return Result.success(Unit)

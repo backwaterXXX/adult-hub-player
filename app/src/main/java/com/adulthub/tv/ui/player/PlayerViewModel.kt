@@ -116,6 +116,16 @@ class PlayerViewModel(
     @Volatile
     private var finalizedPlaybackId: Long? = null
 
+    /**
+     * Can-seek flag of a start report that still waits for the resume answer.
+     *
+     * The player reaches READY while it is paused behind the dialog, so reporting
+     * the start then would let an exit before the answer store position 0 over the
+     * position that is already saved on the server. The report goes out with the
+     * first playing tick instead.
+     */
+    private var pendingStartCanSeek: Boolean? = null
+
     /** The active playback request/session whose end was already handled. */
     private var handledEndPlaybackId: Long? = null
     private var handledEndSessionId: Long? = null
@@ -311,6 +321,9 @@ class PlayerViewModel(
         getCurrentPositionMs: () -> Long,
         getIsPaused: () -> Boolean
     ): Long {
+        // A new playback has not started yet; a start that the previous one still
+        // owed the resume dialog must not reach the new reporting session.
+        pendingStartCanSeek = null
         val sessionId = playbackReporter.startSession(
             itemId = itemId,
             mediaSourceId = mediaSourceId,
@@ -554,8 +567,14 @@ class PlayerViewModel(
      * Keeps the last known playback position so that it can still be reported and persisted
      * when the view model is cleared without a regular exit from the player.
      */
-    fun updatePlaybackPosition(positionMs: Long) {
+    fun updatePlaybackPosition(positionMs: Long, isPlaying: Boolean = false) {
         if (positionMs >= 0L) lastPlaybackPositionMs = positionMs
+        if (!isPlaying) return
+        // The playback plays now, so a start that the resume dialog held back is
+        // reported at the position the viewer actually watches from.
+        val canSeek = pendingStartCanSeek ?: return
+        pendingStartCanSeek = null
+        playbackReporter.reportStart(positionMs, canSeek, _reportingSessionId.value)
     }
 
     override fun onCleared() {
@@ -600,6 +619,21 @@ class PlayerViewModel(
             }
         } else {
             stopOwnedSession(positionMs)
+        }
+    }
+
+    /**
+     * Reports the start of the playback once the player is ready.
+     *
+     * A playback that waits for the resume answer has not started: the report is
+     * kept until the playback plays (see [pendingStartCanSeek]).
+     */
+    fun onPlaybackReady(positionMs: Long, canSeek: Boolean, sessionId: Long?) {
+        val pendingResume = (_uiState.value as? PlayerUiState.Ready)?.pendingResumePositionMs
+        if (pendingResume != null && pendingResume > 0L) {
+            pendingStartCanSeek = canSeek
+        } else {
+            playbackReporter.reportStart(positionMs, canSeek, sessionId)
         }
     }
 
