@@ -71,12 +71,7 @@ internal fun MobileAllItemsTab(
                 label = { Text(stringResource(tier.labelRes)) }
             )
         }
-        FilterChip(selected = allState.hiddenOnly, onClick = vm::toggleHiddenOnly, label = {
-            Text(stringResource(R.string.library_show_hidden))
-        })
-        if (!allState.hiddenOnly) {
-            TextButton(onClick = vm::onSurpriseMeClicked) { Text(stringResource(R.string.mobile_shuffle)) }
-        }
+        MobileCatalogVisibilityFilters(vm, allState.hiddenOnly)
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         DurationFilter.entries.forEach { filter ->
@@ -132,5 +127,15 @@ internal fun MobileAllItemsTab(
             }
         }
         item { if (allState.hasMore) TextButton(onClick = { vm.loadAllItems() }) { Text(stringResource(R.string.mobile_load_more)) } }
+    }
+}
+
+@Composable
+private fun MobileCatalogVisibilityFilters(vm: LibraryViewModel, hiddenOnly: Boolean) {
+    FilterChip(selected = hiddenOnly, onClick = vm::toggleHiddenOnly, label = {
+        Text(stringResource(R.string.library_show_hidden))
+    })
+    if (!hiddenOnly) {
+        TextButton(onClick = vm::onSurpriseMeClicked) { Text(stringResource(R.string.mobile_shuffle)) }
     }
 }

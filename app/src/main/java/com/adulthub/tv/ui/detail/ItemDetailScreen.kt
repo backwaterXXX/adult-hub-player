@@ -30,6 +30,7 @@ import androidx.tv.material3.Text
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
+import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.ui.components.ErrorMessage
 import com.adulthub.tv.ui.components.LoadingIndicator
 import com.adulthub.tv.ui.components.TvSecondaryButton
@@ -161,15 +162,8 @@ fun ItemDetailScreen(
                         )
                     }
 
-                    if (!item.isTelegram) {
-                        item {
-                            Column(Modifier.padding(horizontal = 48.dp)) {
-                                TvSecondaryButton(onClick = viewModel::toggleHidden, enabled = !state.isChangingHidden) {
-                                    Text(stringResource(if (item.isHidden) R.string.library_restore_video else R.string.library_hide_video))
-                                }
-                                state.hiddenError?.let { Text(it) }
-                            }
-                        }
+                    item {
+                        CatalogVisibilityAction(item, state, viewModel::toggleHidden)
                     }
 
                     if (item.genres.isNotEmpty() || item.tags.isNotEmpty()) {
@@ -227,5 +221,20 @@ fun ItemDetailScreen(
                 Toast.makeText(context, tagExcludedMessage, Toast.LENGTH_SHORT).show()
             }
         )
+    }
+}
+
+@Composable
+private fun CatalogVisibilityAction(
+    item: TvItem,
+    state: ItemDetailUiState,
+    onToggle: () -> Unit
+) {
+    if (item.isTelegram) return
+    Column(Modifier.padding(horizontal = 48.dp)) {
+        TvSecondaryButton(onClick = onToggle, enabled = !state.isChangingHidden) {
+            Text(stringResource(if (item.isHidden) R.string.library_restore_video else R.string.library_hide_video))
+        }
+        state.hiddenError?.let { Text(it) }
     }
 }

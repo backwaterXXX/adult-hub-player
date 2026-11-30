@@ -147,8 +147,10 @@ class LibraryViewModel(
                     val randomState = state.randomState
                     val cs = state.channelsState
                     val allFiltered = applyAllItemsFilters(
-                        allState.rawItems, allState.durationFilter,
-                        if (allState.hiddenOnly) emptySet() else excluded, allState.unwatchedOnly
+                        allState.rawItems,
+                        allState.durationFilter,
+                        if (allState.hiddenOnly) emptySet() else excluded,
+                        allState.unwatchedOnly
                     )
                     val randomFiltered = applyAllItemsFilters(randomState.rawItems, randomState.durationFilter, excluded, randomState.unwatchedOnly)
                     val chFiltered = applyChannelFilters(cs.rawChannelVideos, cs.durationFilter, excluded, cs.sortMode)

@@ -239,20 +239,25 @@ private fun LibraryTabContent(
         }
 
         LibraryTab.CHANNELS -> {
-            ChannelsTab(
-                state = state.channelsState,
-                onChannelClick = viewModel::selectChannel,
-                onVideoClick = viewModel::onChannelVideoClicked,
-                onBackToChannels = { viewModel.selectChannel(null) },
-                onRetry = viewModel::loadChannels,
-                onRetryChannelVideos = viewModel::retrySelectedChannelVideos,
-                onLoadMore = viewModel::loadMoreChannelVideos,
-                onSortModeChange = viewModel::setChannelSortMode,
-                onHideChannel = viewModel::hideCurrentChannel,
-                onPlayChannelDraw = viewModel::playChannelDraw,
-                onDurationFilterChange = viewModel::setChannelDurationFilter,
-                getVideoThumbnailUrl = viewModel::getChannelVideoThumbnailUrl
-            )
+            LibraryChannels(state, viewModel)
         }
     }
+}
+
+@Composable
+private fun LibraryChannels(state: LibraryUiState, viewModel: LibraryViewModel) {
+    ChannelsTab(
+        state = state.channelsState,
+        onChannelClick = viewModel::selectChannel,
+        onVideoClick = viewModel::onChannelVideoClicked,
+        onBackToChannels = { viewModel.selectChannel(null) },
+        onRetry = viewModel::loadChannels,
+        onRetryChannelVideos = viewModel::retrySelectedChannelVideos,
+        onLoadMore = viewModel::loadMoreChannelVideos,
+        onSortModeChange = viewModel::setChannelSortMode,
+        onHideChannel = viewModel::hideCurrentChannel,
+        onPlayChannelDraw = viewModel::playChannelDraw,
+        onDurationFilterChange = viewModel::setChannelDurationFilter,
+        getVideoThumbnailUrl = viewModel::getChannelVideoThumbnailUrl
+    )
 }

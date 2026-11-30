@@ -255,8 +255,13 @@ class LibraryRepositoryTest {
         )
         coEvery {
             mockApi.getVideos(
-                limit = 1, sort = "random", channelId = "-100111",
-                minDuration = 600, maxDuration = 1200, unwatchedOnly = true, excludeVideoId = "movie-1"
+                limit = 1,
+                sort = "random",
+                channelId = "-100111",
+                minDuration = 600,
+                maxDuration = 1200,
+                unwatchedOnly = true,
+                excludeVideoId = "movie-1"
             )
         } returns response
 
@@ -264,8 +269,13 @@ class LibraryRepositoryTest {
         assertEquals("movie-2", item?.id)
         coVerify(exactly = 1) {
             mockApi.getVideos(
-                limit = 1, sort = "random", channelId = "-100111",
-                minDuration = 600, maxDuration = 1200, unwatchedOnly = true, excludeVideoId = "movie-1"
+                limit = 1,
+                sort = "random",
+                channelId = "-100111",
+                minDuration = 600,
+                maxDuration = 1200,
+                unwatchedOnly = true,
+                excludeVideoId = "movie-1"
             )
         }
     }

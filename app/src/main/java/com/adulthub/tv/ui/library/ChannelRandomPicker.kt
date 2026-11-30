@@ -70,8 +70,11 @@ internal fun ChannelRandomPicker(
                         excludedTags
                     ).fold(
                         onSuccess = { match ->
-                            if (match != null) selected = match
-                            else message = R.string.library_draw_empty
+                            if (match != null) {
+                                selected = match
+                            } else {
+                                message = R.string.library_draw_empty
+                            }
                         },
                         onFailure = { message = R.string.library_draw_failed }
                     )
@@ -79,11 +82,12 @@ internal fun ChannelRandomPicker(
                 }
             }
         ) {
-            Text(stringResource(when {
+            val label = when {
                 drawing -> R.string.library_draw_loading
                 movie != null -> R.string.library_draw_another
                 else -> R.string.library_draw_video
-            }))
+            }
+            Text(stringResource(label))
         }
         if (movie != null) {
             TvPrimaryButton(onClick = { onPlay(movie) }, enabled = !drawing) {

@@ -133,12 +133,15 @@ class ItemDetailViewModel(
         viewModelScope.launch {
             val result = libraryRepository.setVideoHidden(item.id, hidden)
             _uiState.update { current ->
-                if (current.item?.id != item.id) current.copy(isChangingHidden = false)
-                else current.copy(
-                    item = if (result.isSuccess) current.item.copy(isHidden = hidden) else current.item,
-                    isChangingHidden = false,
-                    hiddenError = result.exceptionOrNull()?.userFacingMessage(context, R.string.library_hide_failed)
-                )
+                if (current.item?.id != item.id) {
+                    current.copy(isChangingHidden = false)
+                } else {
+                    current.copy(
+                        item = if (result.isSuccess) current.item.copy(isHidden = hidden) else current.item,
+                        isChangingHidden = false,
+                        hiddenError = result.exceptionOrNull()?.userFacingMessage(context, R.string.library_hide_failed)
+                    )
+                }
             }
         }
     }
