@@ -16,6 +16,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.adulthub.tv.data.local.PreferenceWriteException
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.player.PhashCoordinator
 import com.adulthub.tv.player.PlayerManager
@@ -147,7 +148,11 @@ internal fun PlayerPlaybackEffects(
         while (true) {
             delay(60_000L)
             if (playerManager.isPlaying.value) {
-                viewModel.checkpointTelegramProgress(playerManager.currentPositionMs.value)
+                try {
+                    viewModel.checkpointTelegramProgress(playerManager.currentPositionMs.value)
+                } catch (_: PreferenceWriteException) {
+                    Log.w("PlaybackProgress", "The periodic progress write failed")
+                }
             }
         }
     }

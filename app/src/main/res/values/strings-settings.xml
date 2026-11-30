@@ -132,7 +132,7 @@
     <string name="settings_import_nothing">There was nothing to import</string>
     <string name="settings_import_failed">The import failed: %1$s</string>
     <string name="settings_library_changed">Active library changed to: %1$s</string>
-    <string name="settings_cache_limit_set_off">Cache limit set to: Off. Restart the app to apply it.</string>
+    <string name="settings_cache_limit_set_off">Image cache is off. Cached pictures were deleted.</string>
     <string name="settings_cache_limit_set">Cache limit set to: %1$d MB. Restart the app to apply it.</string>
     <string name="settings_buffer_profile_set">Buffer profile set to: %1$s</string>
     <string name="settings_low_ram_enabled">Low-memory mode enabled</string>

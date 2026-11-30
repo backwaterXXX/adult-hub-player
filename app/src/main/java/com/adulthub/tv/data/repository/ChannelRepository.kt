@@ -37,7 +37,15 @@ private data class ChannelHistoryKey(
 open class ChannelRepository(
     private val resolverApi: ResolverApi,
     private val accountScope: SessionOwnerProvider? = null,
-    private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    /**
+     * The Resolver address the next request will use.
+     *
+     * A cached channel list and its videos belong to one account and one
+     * Resolver, so a response that arrives after the address changed must not
+     * fill the cache of the new configuration.
+     */
+    private val resolverOrigin: (suspend () -> String?)? = null
 ) {
     private val videoCacheLock = Any()
     private val videoCache = LinkedHashMap<String, VideoDto>(CACHE_MAX_VIDEOS * 4, 0.75f, true)
@@ -151,12 +159,13 @@ open class ChannelRepository(
 
     open suspend fun getCategories(): Result<List<TvChannel>> = withContext(Dispatchers.IO) {
         val owner = accountScope?.currentOwner()
+        val origin = currentOrigin()
         getFreshCategories()?.let { cached ->
-            if (isCurrent(owner)) return@withContext Result.success(cached)
+            if (isCurrentRequest(owner, origin)) return@withContext Result.success(cached)
         }
         try {
             val response = resolverApi.getCategories()
-            if (!isCurrent(owner)) return@withContext Result.failure(StaleSessionException())
+            if (!isCurrentRequest(owner, origin)) return@withContext Result.failure(StaleSessionException())
             val channels = response.map {
                 TvChannel(
                     id = it.id,
@@ -184,9 +193,10 @@ open class ChannelRepository(
         // The owner is captured before the request runs. A response of a session that
         // ended meanwhile must not fill the cache of the new session.
         val owner = accountScope?.currentOwner()
+        val origin = currentOrigin()
         val cacheKey = ChannelHistoryKey(channelId = channelId, offsetId = offsetId, limit = limit)
         getFreshHistoryPage(cacheKey)?.let { cached ->
-            if (isCurrent(owner)) {
+            if (isCurrentRequest(owner, origin)) {
                 cacheVideos(cached.videos)
                 return@withContext Result.success(cached)
             }
@@ -197,7 +207,7 @@ open class ChannelRepository(
                 offsetId = offsetId,
                 limit = limit
             )
-            if (!isCurrent(owner)) return@withContext Result.failure(StaleSessionException())
+            if (!isCurrentRequest(owner, origin)) return@withContext Result.failure(StaleSessionException())
             val deduped = response.videos.distinctBy { it.providerVideoId.ifBlank { it.id } }
             cacheVideos(deduped)
             val page = ChannelHistoryPage(
@@ -224,6 +234,7 @@ open class ChannelRepository(
         minDuration: Int? = null
     ): Result<List<VideoDto>> = withContext(Dispatchers.IO) {
         val owner = accountScope?.currentOwner()
+        val origin = currentOrigin()
         try {
             val videos = resolverApi.getCategoryVideos(
                 channelId = channelId,
@@ -231,7 +242,7 @@ open class ChannelRepository(
                 sort = sort,
                 minDuration = minDuration
             )
-            if (!isCurrent(owner)) return@withContext Result.failure(StaleSessionException())
+            if (!isCurrentRequest(owner, origin)) return@withContext Result.failure(StaleSessionException())
             val deduped = videos.distinctBy { it.providerVideoId.ifBlank { it.id } }
             cacheVideos(deduped)
             Result.success(deduped)
@@ -244,9 +255,10 @@ open class ChannelRepository(
 
     open suspend fun search(query: String): Result<List<VideoDto>> = withContext(Dispatchers.IO) {
         val owner = accountScope?.currentOwner()
+        val origin = currentOrigin()
         try {
             val results = resolverApi.search(query = query)
-            if (!isCurrent(owner)) return@withContext Result.failure(StaleSessionException())
+            if (!isCurrentRequest(owner, origin)) return@withContext Result.failure(StaleSessionException())
             val deduped = results.distinctBy { it.providerVideoId.ifBlank { it.id } }
             cacheVideos(deduped)
             Result.success(deduped)
@@ -259,6 +271,14 @@ open class ChannelRepository(
 
     /** True when the owner of a request is still the active session. */
     private suspend fun isCurrent(owner: SessionOwner?): Boolean = owner == null || accountScope?.isCurrent(owner) != false
+
+    private suspend fun currentOrigin(): String? = resolverOrigin?.invoke()?.trim()?.trimEnd('/')
+
+    /**
+     * True when the request still belongs to the active session and to the
+     * Resolver address it was sent to.
+     */
+    private suspend fun isCurrentRequest(owner: SessionOwner?, origin: String?): Boolean = isCurrent(owner) && (origin == null || currentOrigin() == origin)
 
     private fun getFreshCategories(): List<TvChannel>? = synchronized(videoCacheLock) {
         val entry = cachedCategories ?: return null

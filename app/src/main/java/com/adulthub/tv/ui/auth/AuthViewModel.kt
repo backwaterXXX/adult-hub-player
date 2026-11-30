@@ -55,6 +55,10 @@ class AuthViewModel(
     private var quickConnectInitJob: Job? = null
     private var quickConnectGeneration = 0L
     private var discoveryJob: Job? = null
+
+    /** The connection attempt in flight; a newer address cancels it. */
+    private var connectJob: Job? = null
+    private var connectGeneration = 0L
     private var sessionRestoreJob: Job? = null
 
     init {
@@ -213,9 +217,14 @@ class AuthViewModel(
             return
         }
 
-        viewModelScope.launch {
+        // A connect tap or the keyboard action can start a second attempt while the
+        // first one is still answering. Only the newest attempt may report its result.
+        connectJob?.cancel()
+        val generation = ++connectGeneration
+        connectJob = viewModelScope.launch {
             val serviceUrl = (validation as ServiceUrlValidation.Valid).value
             if (serviceUrl.usesCleartext && !settingsDataStore.isCleartextOriginApproved(serviceUrl.normalized)) {
+                if (generation != connectGeneration) return@launch
                 _serverState.update {
                     it.copy(
                         pendingHttpConsentUrl = serviceUrl.normalized,
@@ -225,7 +234,7 @@ class AuthViewModel(
                 }
                 return@launch
             }
-            performServerConnection(serviceUrl.normalized)
+            performServerConnection(serviceUrl.normalized, generation)
         }
     }
 
@@ -267,9 +276,12 @@ class AuthViewModel(
         }
     }
 
-    private suspend fun performServerConnection(targetUrl: String) {
+    private suspend fun performServerConnection(targetUrl: String, generation: Long) {
         _serverState.update { it.copy(isConnecting = true, errorMessage = null) }
         val result = authRepository.discoverServer(targetUrl)
+        // A superseded attempt that already received its answer must not move the
+        // login screen to the address the user has replaced meanwhile.
+        if (generation != connectGeneration) return
         _serverState.update { it.copy(isConnecting = false) }
 
         result.onSuccess {
@@ -529,7 +541,9 @@ class AuthViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        quickConnectInitJob?.cancel()
         quickConnectJob?.cancel()
+        connectJob?.cancel()
         discoveryJob?.cancel()
     }
 }

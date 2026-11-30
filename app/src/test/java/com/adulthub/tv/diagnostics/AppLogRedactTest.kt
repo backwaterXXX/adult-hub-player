@@ -27,6 +27,34 @@ class AppLogRedactTest {
     }
 
     @Test
+    fun `a bearer authorization header keeps no credential`() {
+        val redacted = AppLog.redact("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature")
+        assertFalse(redacted.contains("eyJhbGciOiJIUzI1NiJ9"))
+        assertFalse(redacted.contains("payload.signature"))
+        assertFalse(redacted.contains("Bearer"))
+        assertTrue(redacted.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun `a basic authorization header keeps no credential`() {
+        val redacted = AppLog.redact("Authorization: Basic dXNlcjpwYXNzd29yZA==")
+        assertFalse(redacted.contains("dXNlcjpwYXNzd29yZA"))
+        assertFalse(redacted.contains("Basic"))
+    }
+
+    @Test
+    fun `a quoted authorization header keeps no credential`() {
+        val redacted = AppLog.redact("""{"Authorization":"Bearer secret-value","other":"kept"}""")
+        assertFalse(redacted.contains("secret-value"))
+        assertTrue(redacted.contains("kept"))
+    }
+
+    @Test
+    fun `a token header keeps no credential after the scheme`() {
+        assertFalse(AppLog.redact("token=Bearer abc123").contains("abc123"))
+    }
+
+    @Test
     fun `urls are redacted`() {
         val redacted = AppLog.redact("request to https://example.com/private/path failed")
         assertFalse(redacted.contains("example.com"))

@@ -1,11 +1,14 @@
 package com.adulthub.tv.data.repository
 
+import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.AuthLoginRequestDto
 import com.adulthub.tv.data.api.AuthLoginResponseDto
 import com.adulthub.tv.data.api.AuthRevokeResponseDto
 import com.adulthub.tv.data.api.AuthUserDto
+import com.adulthub.tv.data.api.PairingInitRequestDto
+import com.adulthub.tv.data.api.PairingInitResponseDto
 import com.adulthub.tv.data.api.VersionDiscoveryDto
 import com.adulthub.tv.data.local.AuthDataStore
 import com.adulthub.tv.data.local.PreferenceWriteException
@@ -17,6 +20,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
@@ -54,6 +58,33 @@ class AuthRepositoryTest {
                 is ServiceUrlValidation.Invalid -> throw IllegalArgumentException(validation.reason)
             }
         }
+    }
+
+    @Test
+    fun `login and pairing announce the client of this build`() = runTest {
+        val serverUrl = "https://jellyfin.example.org"
+        every { clientManager.createApi(serverUrl) } returns mockApi
+        coEvery { settingsDataStore.requireAllowedServiceUrl(any(), any()) } coAnswers {
+            (ServiceUrlPolicy.inspect(firstArg<String>()) as ServiceUrlValidation.Valid).value
+        }
+        val loginRequest = slot<AuthLoginRequestDto>()
+        coEvery { mockApi.login(capture(loginRequest)) } returns AuthLoginResponseDto(
+            accessToken = "token",
+            refreshToken = "refresh",
+            user = AuthUserDto(id = "user-1", username = "owner")
+        )
+        val pairingRequest = slot<PairingInitRequestDto>()
+        coEvery { mockApi.pairInit(capture(pairingRequest)) } returns PairingInitResponseDto(
+            pairingCode = "123456",
+            secret = "pairing-secret"
+        )
+
+        repository.login(serverUrl, "owner", "password").getOrThrow()
+        repository.initiateQuickConnect(serverUrl).getOrThrow()
+
+        // The mobile build must not introduce itself as the TV application.
+        assertEquals(BuildConfig.CLIENT_NAME, loginRequest.captured.deviceName)
+        assertEquals(BuildConfig.CLIENT_NAME, pairingRequest.captured.deviceName)
     }
 
     @Test

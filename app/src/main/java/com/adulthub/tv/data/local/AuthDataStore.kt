@@ -9,12 +9,20 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.adulthub.tv.data.model.AuthState
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.authDataStore: DataStore<Preferences> by preferencesDataStore(name = "auth_prefs")
+
+/** One stored session: the authentication state and the marker of its sign-in. */
+data class PersistedSession(
+    val state: AuthState,
+    /** Random value written on sign-in; a token refresh keeps it. */
+    val marker: String
+)
 
 class AuthDataStore(
     context: Context,
@@ -30,9 +38,16 @@ class AuthDataStore(
         private val KEY_SERVER_NAME = stringPreferencesKey("server_name")
         private val KEY_ENCRYPTED_TOKEN = stringPreferencesKey("encrypted_token")
         private val KEY_ENCRYPTED_REFRESH_TOKEN = stringPreferencesKey("encrypted_refresh_token")
+        private val KEY_SESSION_MARKER = stringPreferencesKey("session_marker")
     }
 
-    val authState: Flow<AuthState> = dataStore.data
+    /**
+     * The stored session together with the marker of its sign-in.
+     *
+     * Both values come from one preferences snapshot, so a caller can never pair
+     * the account of one session with the marker of another.
+     */
+    val sessionSnapshot: Flow<PersistedSession> = dataStore.data
         .catch { exception ->
             if (exception is IOException) {
                 emit(emptyPreferences())
@@ -40,14 +55,35 @@ class AuthDataStore(
                 throw exception
             }
         }
-        .map { preferences -> decodeAuthState(preferences).state }
+        .map { preferences -> decodeSession(preferences) }
 
-    suspend fun getAuthState(): AuthState {
+    val authState: Flow<AuthState> = sessionSnapshot.map { it.state }
+
+    suspend fun getAuthState(): AuthState = getSessionSnapshot().state
+
+    suspend fun getSessionSnapshot(): PersistedSession {
         val preferences = readPreferences()
         val decoded = decodeAuthState(preferences)
         if (decoded.unreadableToken != null) clearSessionIfTokenMatches(decoded.unreadableToken)
         if (decoded.corruptMetadata != null) clearSessionIfSnapshotMatches(decoded.corruptMetadata)
-        return decoded.state
+        return PersistedSession(decoded.state, preferences[KEY_SESSION_MARKER].orEmpty())
+    }
+
+    /**
+     * Writes a sign-in marker for a session saved before markers existed.
+     *
+     * Without it a token refresh of that session would still look like a new
+     * sign-in to everything that is bound to the session identity.
+     */
+    suspend fun ensureSessionMarker() {
+        val preferences = readPreferences()
+        if (decodeAuthState(preferences).state !is AuthState.Authenticated) return
+        if (!preferences[KEY_SESSION_MARKER].isNullOrBlank()) return
+        editSession { editable ->
+            if (editable[KEY_ENCRYPTED_TOKEN] != null && editable[KEY_SESSION_MARKER].isNullOrBlank()) {
+                editable[KEY_SESSION_MARKER] = newSessionMarker()
+            }
+        }
     }
 
     private suspend fun readPreferences(): Preferences = dataStore.data
@@ -157,6 +193,8 @@ class AuthDataStore(
                 preferences[KEY_USERNAME] = encryptedUsername
                 preferences[KEY_SERVER_NAME] = encryptedServerName
                 preferences[KEY_ENCRYPTED_TOKEN] = encryptedToken
+                // A new sign-in gets a new identity; a token refresh keeps it.
+                preferences[KEY_SESSION_MARKER] = newSessionMarker()
                 if (encryptedRefreshToken != null) {
                     preferences[KEY_ENCRYPTED_REFRESH_TOKEN] = encryptedRefreshToken
                 } else {
@@ -255,7 +293,15 @@ class AuthDataStore(
         remove(KEY_SERVER_NAME)
         remove(KEY_ENCRYPTED_TOKEN)
         remove(KEY_ENCRYPTED_REFRESH_TOKEN)
+        remove(KEY_SESSION_MARKER)
     }
+
+    private suspend fun decodeSession(preferences: Preferences): PersistedSession = PersistedSession(
+        state = decodeAuthState(preferences).state,
+        marker = preferences[KEY_SESSION_MARKER].orEmpty()
+    )
+
+    private fun newSessionMarker(): String = UUID.randomUUID().toString()
 
     private data class DecodedAuthState(
         val state: AuthState,

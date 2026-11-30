@@ -40,29 +40,31 @@ class AppUpdateManager(
      */
     private val enabledLock = Mutex()
 
-    init {
-        scope.launch {
-            enabledLock.withLock {
-                val enabled = settings.autoUpdateEnabled.first()
-                _state.update { it.copy(enabled = enabled) }
-            }
-            val restoredUpdate = repository.restoreDownloadedUpdate()
-            if (restoredUpdate != null) {
-                _state.update { state ->
-                    // A check that already finished owns the update slot; a late
-                    // restore must not replace its result.
-                    if (state.update != null) {
-                        state
-                    } else {
-                        state.copy(
-                            update = restoredUpdate,
-                            downloadProgress = 1f,
-                            message = context.getString(
-                                R.string.settings_update_version_ready,
-                                restoredUpdate.manifest.versionName
-                            )
+    private val initialization = scope.launch {
+        enabledLock.withLock {
+            val enabled = settings.autoUpdateEnabled.first()
+            _state.update { it.copy(enabled = enabled) }
+        }
+        operation.withLock { restoreUpdate() }
+    }
+
+    private suspend fun restoreUpdate() {
+        val restoredUpdate = repository.restoreDownloadedUpdate()
+        if (restoredUpdate != null) {
+            _state.update { state ->
+                // A check that already finished owns the update slot; a late
+                // restore must not replace its result.
+                if (state.update != null) {
+                    state
+                } else {
+                    state.copy(
+                        update = restoredUpdate,
+                        downloadProgress = 1f,
+                        message = context.getString(
+                            R.string.settings_update_version_ready,
+                            restoredUpdate.manifest.versionName
                         )
-                    }
+                    )
                 }
             }
         }
@@ -70,6 +72,7 @@ class AppUpdateManager(
 
     fun checkAutomaticallyIfDue() {
         scope.launch {
+            initialization.join()
             val enabled = settings.autoUpdateEnabled.first()
             val lastCheck = settings.lastUpdateCheck.first()
             if (enabled && (lastCheck == 0L || System.currentTimeMillis() - lastCheck >= CHECK_INTERVAL_MS)) {

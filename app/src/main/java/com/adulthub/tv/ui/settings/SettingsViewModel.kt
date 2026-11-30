@@ -370,6 +370,9 @@ class SettingsViewModel(
                 is ServiceUrlValidation.Invalid -> false
                 is ServiceUrlValidation.Valid -> validation.value.usesCleartext && validation.value.origin == origin
             }
+            // Pictures of the revoked origin must not stay in the shared image cache,
+            // where the next account would see them.
+            withContext(Dispatchers.IO) { clearCoilImageCache(context) }
             // The consent of the server origin is gone, so the session has to end. A
             // failed sign-out is reported instead of being shown as a closed account.
             val signedOut = if (currentServerUsesOrigin) {

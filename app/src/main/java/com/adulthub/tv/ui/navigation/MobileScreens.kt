@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -231,6 +232,13 @@ fun MobileLoginScreen(vm: AuthViewModel, onBack: () -> Unit) {
 @Composable
 fun MobileQuickConnectScreen(vm: AuthViewModel, onBack: () -> Unit) {
     val state by vm.quickConnectState.collectAsStateWithLifecycle()
+
+    // Leaving the screen by the system Back or by a navigation event must end the
+    // pairing too, otherwise an approval that arrives later still signs the device in.
+    DisposableEffect(Unit) {
+        onDispose { vm.stopQuickConnect() }
+    }
+
     MobilePage(stringResource(R.string.quick_connect_title), stringResource(R.string.mobile_quick_connect_subtitle)) {
         Text(state.code.ifBlank { stringResource(R.string.mobile_preparing_code) }, style = MaterialTheme.typography.displayMedium, color = NeonPink)
         Text(state.serverUrl)

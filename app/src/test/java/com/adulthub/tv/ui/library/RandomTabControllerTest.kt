@@ -252,9 +252,10 @@ class RandomTabControllerTest {
         repository.page = { _, _ ->
             Result.success(
                 TvItemsPage(
-                    listOf(movie("played-1", played = true), movie("played-2", played = true)),
+                    emptyList(),
                     100,
-                    0
+                    0,
+                    fetchedItemCount = 2
                 )
             )
         }

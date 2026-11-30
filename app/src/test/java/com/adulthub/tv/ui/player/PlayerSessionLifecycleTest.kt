@@ -289,7 +289,11 @@ private class FakeLifecycleLibraryRepository : LibraryRepository(mockk(relaxed =
         personIds: List<java.util.UUID>,
         genres: List<String>,
         studios: List<String>,
-        performerId: String?
+        performerId: String?,
+        minDuration: Int?,
+        maxDuration: Int?,
+        quality: String?,
+        excludedTags: Set<String>
     ): Result<TvItem?> = randomItemResult
 }
 

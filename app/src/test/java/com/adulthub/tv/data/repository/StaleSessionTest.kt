@@ -2,11 +2,14 @@ package com.adulthub.tv.data.repository
 
 import com.adulthub.tv.data.local.SessionOwner
 import com.adulthub.tv.data.local.SessionOwnerProvider
+import com.adulthub.tv.data.resolver.CategoryDto
 import com.adulthub.tv.data.resolver.ResolverApi
 import com.adulthub.tv.data.resolver.VideoDto
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -61,6 +64,30 @@ class StaleSessionTest {
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull() is StaleSessionException)
         assertNull(repository.getVideo("video-2"))
+    }
+
+    @Test
+    fun `a response of the previous resolver address is rejected and does not fill the cache`() = runTest {
+        val scope = SwitchableAccountScope()
+        var origin = "https://resolver-old.example.org"
+        val api = mockk<ResolverApi>()
+        coEvery { api.getCategories() } coAnswers {
+            // The user changes the Resolver address while this request runs.
+            origin = "https://resolver-new.example.org"
+            listOf(CategoryDto(id = "old", title = "Old channels", slug = "old"))
+        }
+        val repository = ChannelRepository(api, scope, resolverOrigin = { origin })
+
+        val result = repository.getCategories()
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is StaleSessionException)
+
+        // Nothing of the abandoned address was cached, so the next read fetches again.
+        coEvery { api.getCategories() } returns listOf(CategoryDto(id = "new", title = "New channels", slug = "new"))
+        val second = repository.getCategories()
+        assertEquals(listOf("new"), second.getOrThrow().map { it.id })
+        coVerify(exactly = 2) { api.getCategories() }
     }
 
     @Test

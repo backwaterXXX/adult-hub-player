@@ -98,6 +98,9 @@ class AppUpdateRepository(
                 apk.delete()
                 throw error
             }
+            apk.parentFile?.listFiles()?.forEach { file ->
+                if (file.name != apk.name && file.name.matches(VERSIONED_APK_NAME)) file.delete()
+            }
             UpdateCheckResult.UpdateReady(AvailableUpdate(manifest, apk))
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
@@ -271,6 +274,7 @@ class AppUpdateRepository(
         private const val GITHUB_API_VERSION = "2026-03-10"
         private const val GITHUB_JSON = "application/vnd.github+json"
         private const val OCTET_STREAM = "application/octet-stream"
+        private val VERSIONED_APK_NAME = Regex("update-[0-9]+[.]apk")
         private const val MANIFEST_FILE_NAME = "update-manifest.json"
         private const val MAX_RELEASE_BYTES = 1024 * 1024L
         private const val MAX_MANIFEST_BYTES = 64 * 1024L

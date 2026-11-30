@@ -40,6 +40,9 @@ interface AccountKeyProvider {
  * result that arrives after the account or the session changed is stale: it
  * must not be written into the new account and it must not fill the cache of
  * the new session.
+ *
+ * A token refresh keeps the owner, because it continues the same sign-in; a new
+ * sign-in of the same account gets a new one.
  */
 data class SessionOwner(
     /** Namespace of the account the operation belongs to. */
@@ -70,8 +73,8 @@ class AccountScope(
     private val authDataStore: AuthDataStore
 ) : AccountKeyProvider,
     SessionOwnerProvider {
-    override val accountKey: Flow<String> = authDataStore.authState
-        .map { state -> keyOf(state) }
+    override val accountKey: Flow<String> = authDataStore.sessionSnapshot
+        .map { session -> keyOf(session.state) }
         .distinctUntilChanged()
 
     override suspend fun currentKey(): String = accountKey.first()
@@ -79,16 +82,16 @@ class AccountScope(
     /**
      * The marker of the active session.
      *
-     * It contains a digest of the access token, so a new sign-in of the same
-     * account produces a new marker without the token ever being stored.
+     * It is a digest of the marker written at sign-in, so a new sign-in of the
+     * same account produces a new value while a token refresh keeps it.
      */
-    val sessionMarker: Flow<String> = authDataStore.authState
-        .map { state -> markerOf(state) }
+    val sessionMarker: Flow<String> = authDataStore.sessionSnapshot
+        .map { session -> markerOf(session) }
         .distinctUntilChanged()
 
-    override suspend fun currentOwner(): SessionOwner = ownerOf(authDataStore.authState.first())
+    override suspend fun currentOwner(): SessionOwner = ownerOf(authDataStore.getSessionSnapshot())
 
-    override suspend fun isCurrent(owner: SessionOwner): Boolean = ownerOf(authDataStore.authState.first()) == owner
+    override suspend fun isCurrent(owner: SessionOwner): Boolean = ownerOf(authDataStore.getSessionSnapshot()) == owner
 
     companion object {
         /** Namespace used while no account is signed in. */
@@ -98,9 +101,9 @@ class AccountScope(
          * Both fields come from one auth state, so an operation never captures the
          * key of one account together with the marker of another.
          */
-        private fun ownerOf(state: AuthState): SessionOwner = SessionOwner(
-            accountKey = keyOf(state),
-            sessionMarker = markerOf(state)
+        private fun ownerOf(session: PersistedSession): SessionOwner = SessionOwner(
+            accountKey = keyOf(session.state),
+            sessionMarker = markerOf(session)
         )
 
         fun keyOf(state: AuthState): String = when (state) {
@@ -111,11 +114,18 @@ class AccountScope(
         /**
          * The marker of a session.
          *
-         * The access token is part of the digest, so every sign-in produces its
-         * own marker even when the account stays the same.
+         * The value written at sign-in is part of the digest, so every sign-in
+         * produces its own marker even when the account stays the same, while a
+         * refreshed token leaves the marker untouched. A session stored before
+         * markers existed falls back to the token digest until it is refreshed
+         * with a marker.
          */
-        fun markerOf(state: AuthState): String = when (state) {
-            is AuthState.Authenticated -> digest(state.serverUrl, "${state.userId}|${state.accessToken}")
+        fun markerOf(session: PersistedSession): String = when (val state = session.state) {
+            is AuthState.Authenticated -> digest(
+                state.serverUrl,
+                "${state.userId}|${session.marker.ifBlank { state.accessToken }}"
+            )
+
             else -> ANONYMOUS_KEY
         }
 

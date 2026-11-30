@@ -17,16 +17,13 @@ import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.ui.components.userFacingMessage
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
@@ -63,7 +60,6 @@ const val SEARCH_PAGE_SIZE = 30
 
 private const val SEARCH_TAG = "SearchViewModel"
 
-@OptIn(FlowPreview::class)
 class SearchViewModel(
     private val libraryRepository: LibraryRepository,
     private val personRepository: PersonRepository,
@@ -79,7 +75,8 @@ class SearchViewModel(
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
-    private var retryJob: Job? = null
+    private var searchJob: Job? = null
+    private var moviesPageJob: Job? = null
 
     init {
         searchHistoryStore?.let { store ->
@@ -89,35 +86,34 @@ class SearchViewModel(
                 }
             }
         }
-        viewModelScope.launch {
-            _query
-                .debounce(300L)
-                .distinctUntilChanged()
-                .collectLatest { q ->
-                    if (q.isBlank()) {
-                        _uiState.update {
-                            it.copy(
-                                query = "",
-                                isSearching = false,
-                                movies = emptyList(),
-                                actors = emptyList(),
-                                channelVideos = emptyList(),
-                                hasSearched = false,
-                                errorMessage = null
-                            )
-                        }
-                    } else {
-                        performSearch(q)
-                    }
-                }
-        }
     }
 
     fun onQueryChanged(newQuery: String) {
-        retryJob?.cancel()
-        retryJob = null
+        if (newQuery == _query.value) return
+        searchJob?.cancel()
+        searchJob = null
+        moviesPageJob?.cancel()
+        _uiState.update {
+            it.copy(
+                query = newQuery,
+                isSearching = newQuery.isNotBlank(),
+                movies = emptyList(),
+                actors = emptyList(),
+                channelVideos = emptyList(),
+                errorMessage = null,
+                hasSearched = false,
+                moviesTotalCount = 0,
+                nextMoviesOffset = 0,
+                isLoadingMoreMovies = false
+            )
+        }
         _query.value = newQuery
-        _uiState.update { it.copy(query = newQuery) }
+        if (newQuery.isNotBlank()) {
+            searchJob = viewModelScope.launch {
+                delay(300L)
+                performSearch(newQuery)
+            }
+        }
     }
 
     fun clearQuery() {
@@ -127,8 +123,8 @@ class SearchViewModel(
     fun retry() {
         val q = _query.value
         if (q.isNotBlank()) {
-            retryJob?.cancel()
-            retryJob = viewModelScope.launch {
+            searchJob?.cancel()
+            searchJob = viewModelScope.launch {
                 performSearch(q)
             }
         }
@@ -289,7 +285,7 @@ class SearchViewModel(
             return
         }
         _uiState.update { it.copy(isLoadingMoreMovies = true) }
-        viewModelScope.launch {
+        moviesPageJob = viewModelScope.launch {
             val libraryId = settingsDataStore.selectedLibraryId.firstOrNull()
             val result = libraryRepository.getItems(
                 parentId = libraryId,
@@ -302,7 +298,7 @@ class SearchViewModel(
                     val pageItems = page.items
                     _uiState.update { current ->
                         if (current.query != searchTerm) {
-                            current.copy(isLoadingMoreMovies = false)
+                            current
                         } else {
                             current.copy(
                                 movies = (current.movies + pageItems).distinctBy {
@@ -316,7 +312,9 @@ class SearchViewModel(
                     }
                 },
                 onFailure = {
-                    _uiState.update { current -> current.copy(isLoadingMoreMovies = false) }
+                    _uiState.update { current ->
+                        if (current.query == searchTerm) current.copy(isLoadingMoreMovies = false) else current
+                    }
                 }
             )
         }

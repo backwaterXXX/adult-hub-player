@@ -13,7 +13,9 @@ import coil3.request.allowHardware
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.local.AccountScope
 import com.adulthub.tv.data.local.SettingsDataStore
+import com.adulthub.tv.data.network.AccountScopedImageKeyer
 import com.adulthub.tv.data.network.ImageTokenOriginPolicy
 import com.adulthub.tv.data.update.AppUpdateManager
 import com.adulthub.tv.di.appModule
@@ -21,6 +23,7 @@ import com.adulthub.tv.di.repositoryModule
 import com.adulthub.tv.di.viewModelModule
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,6 +41,9 @@ class AdultHubTvApp :
     SingletonImageLoader.Factory {
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val imageCacheLimitMb = AtomicInteger(SettingsDataStore.DEFAULT_CACHE_LIMIT_MB)
+
+    /** Account namespace of the pictures the loader fetches next. */
+    private val imageAccountKey = AtomicReference(AccountScope.ANONYMOUS_KEY)
     private val settingsDataStore: SettingsDataStore by lazy { GlobalContext.get().get() }
 
     override fun onCreate() {
@@ -61,13 +67,22 @@ class AdultHubTvApp :
             runBlocking {
                 settingsDataStore.refreshApprovedCleartextOriginsSnapshot()
                 settingsDataStore.refreshResolverBaseUrlSnapshot()
+                // The image loader reads the limit when it is created, which happens
+                // before the collectors below run: a saved "off" has to be known now.
+                imageCacheLimitMb.set(settingsDataStore.cacheLimitMb.first())
             }
         }
 
         applicationScope.launch {
             launch {
                 runCatching {
-                    settingsDataStore.cacheLimitMb.collect(imageCacheLimitMb::set)
+                    settingsDataStore.cacheLimitMb.collect(::applyImageCacheLimit)
+                }
+            }
+            launch {
+                // Pictures of the signed-in server are cached per account.
+                runCatching {
+                    GlobalContext.get().get<AccountScope>().accountKey.collect(imageAccountKey::set)
                 }
             }
             launch {
@@ -126,6 +141,17 @@ class AdultHubTvApp :
         return ImageLoader.Builder(context)
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
+                add(
+                    AccountScopedImageKeyer(
+                        accountKey = { imageAccountKey.get() },
+                        carriesCredentials = { url ->
+                            ImageTokenOriginPolicy.allows(
+                                url,
+                                listOf(clientManager.currentServerUrl, settingsDataStore.resolverBaseUrlSnapshot())
+                            )
+                        }
+                    )
+                )
             }
             .memoryCache {
                 MemoryCache.Builder()
@@ -143,5 +169,29 @@ class AdultHubTvApp :
             .bitmapConfig(Bitmap.Config.RGB_565)
             .allowHardware(true)
             .build()
+    }
+
+    /**
+     * Applies a new image cache limit to the running loader where it can.
+     *
+     * The size of a disk cache is fixed when it is created, so a new size still
+     * needs a restart. "Off" is a privacy choice, so it takes effect immediately:
+     * the cached pictures are deleted and the loader stops writing new ones.
+     */
+    private fun applyImageCacheLimit(limitMb: Int) {
+        val previous = imageCacheLimitMb.getAndSet(limitMb)
+        if (previous == limitMb || limitMb > 0) return
+        runCatching {
+            val loader = SingletonImageLoader.get(this)
+            if (loader.defaults.diskCachePolicy != CachePolicy.DISABLED) {
+                SingletonImageLoader.setUnsafe(
+                    loader.newBuilder()
+                        .diskCachePolicy(CachePolicy.DISABLED)
+                        .build()
+                )
+            }
+            loader.memoryCache?.clear()
+            loader.diskCache?.clear()
+        }
     }
 }

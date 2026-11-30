@@ -18,14 +18,20 @@ import org.koin.dsl.module
 
 val repositoryModule = module {
     single { AuthRepository(get(), get(), get()) }
-    single { LibraryRepository(get(), get(), get<TelegramProgressStore>(), get()) }
+    single {
+        LibraryRepository(get(), get(), get<TelegramProgressStore>(), get(), get<PlaybackRepository>()::updatePlayedStatus)
+    }
     single { PersonRepository(get(), get(), get()) }
     single { StudioRepository(get(), get()) }
     single {
-        val channelRepository = ChannelRepository(get(), get())
         val scope = get<CoroutineScope>()
         val accountScope = get<AccountScope>()
         val settingsDataStore = get<SettingsDataStore>()
+        val channelRepository = ChannelRepository(
+            resolverApi = get(),
+            accountScope = get(),
+            resolverOrigin = { settingsDataStore.getResolverBaseUrl() }
+        )
         // Cached videos belong to one account and one resolver origin.
         scope.launch {
             combine(accountScope.accountKey, settingsDataStore.resolverBaseUrl) { accountKey, resolverUrl ->

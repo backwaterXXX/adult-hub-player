@@ -57,7 +57,8 @@ open class LibraryRepository(
     private val clientManager: AdultHubClientManager,
     private val settingsDataStore: SettingsDataStore,
     private val telegramProgressStore: TelegramProgressStore? = null,
-    private val accountKeyProvider: AccountKeyProvider? = null
+    private val accountKeyProvider: AccountKeyProvider? = null,
+    private val onPlayedStatusChanged: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     open suspend fun getLibraries(): Result<List<TvLibrary>> = withContext(Dispatchers.IO) {
         try {
@@ -178,7 +179,11 @@ open class LibraryRepository(
         personIds: List<UUID> = emptyList(),
         genres: List<String> = emptyList(),
         studios: List<String> = emptyList(),
-        performerId: String? = null
+        performerId: String? = null,
+        minDuration: Int? = null,
+        maxDuration: Int? = null,
+        quality: String? = null,
+        excludedTags: Set<String> = emptySet()
     ): Result<TvItem?> = withContext(Dispatchers.IO) {
         try {
             val pool = fetchRandomVideoPool(
@@ -187,22 +192,22 @@ open class LibraryRepository(
                 category = genres.firstOrNull(),
                 studio = studios.firstOrNull(),
                 performerId = performerId ?: personIds.firstOrNull()?.toString(),
-                isFavorite = if (filters.contains(ItemFilter.IS_FAVORITE)) true else null
+                isFavorite = if (filters.contains(ItemFilter.IS_FAVORITE)) true else null,
+                minDuration = minDuration,
+                maxDuration = maxDuration,
+                quality = quality
             )
 
-            var eligible = pool.sampled.filterByPlayedState(filters)
-            if (excludeItemId != null) {
-                eligible = eligible.filter { it.id != excludeItemId }
-            }
-            if (eligible.isEmpty() && pool.totalCount > RANDOM_POOL_SIZE) {
-                // The random window can land on played items only, so fall back to the first page.
-                eligible = pool.firstPage.filterByPlayedState(filters)
-                if (excludeItemId != null) {
-                    eligible = eligible.filter { it.id != excludeItemId }
+            fun eligible(items: List<TvItem>) = items.filterByPlayedState(filters).filter { item ->
+                item.id != excludeItemId && (item.tags + item.genres).none { tag ->
+                    excludedTags.any { it.equals(tag, ignoreCase = true) }
                 }
             }
 
-            Result.success(eligible.shuffled().firstOrNull())
+            val candidates = eligible(pool.sampled).ifEmpty {
+                if (pool.sampled === pool.firstPage) emptyList() else eligible(pool.firstPage)
+            }
+            Result.success(candidates.randomOrNull())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -220,7 +225,10 @@ open class LibraryRepository(
         category: String?,
         studio: String?,
         performerId: String? = null,
-        isFavorite: Boolean?
+        isFavorite: Boolean?,
+        minDuration: Int?,
+        maxDuration: Int?,
+        quality: String?
     ): RandomVideoPool {
         val firstPage = api.getVideos(
             offset = 0,
@@ -229,7 +237,10 @@ open class LibraryRepository(
             category = category,
             studio = studio,
             performerId = performerId,
-            isFavorite = isFavorite
+            isFavorite = isFavorite,
+            minDuration = minDuration,
+            maxDuration = maxDuration,
+            quality = quality
         )
         val totalCount = firstPage.totalCount
         if (totalCount <= RANDOM_POOL_SIZE) {
@@ -244,7 +255,10 @@ open class LibraryRepository(
             category = category,
             studio = studio,
             performerId = performerId,
-            isFavorite = isFavorite
+            isFavorite = isFavorite,
+            minDuration = minDuration,
+            maxDuration = maxDuration,
+            quality = quality
         )
         return RandomVideoPool(
             sampled = sampled.items.map { it.toTvItem(baseUrl) },
@@ -382,6 +396,7 @@ open class LibraryRepository(
                     isPlayed = isPlayed
                 )
             )
+            onPlayedStatusChanged(itemId, isPlayed)
             telegramProgressStore?.markPlayed(
                 providerVideoId = itemId,
                 isPlayed = isPlayed,

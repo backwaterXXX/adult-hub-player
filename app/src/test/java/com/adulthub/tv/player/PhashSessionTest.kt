@@ -9,6 +9,7 @@ import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.AccountKeyProvider
 import com.adulthub.tv.data.local.AccountScope
 import com.adulthub.tv.data.local.AuthDataStore
+import com.adulthub.tv.data.local.PersistedSession
 import com.adulthub.tv.data.local.PhashJobStore
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.AuthState
@@ -27,6 +28,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -90,8 +92,11 @@ class PhashSessionTest {
 
     private fun authDataStore(state: MutableStateFlow<AuthState>): AuthDataStore {
         val store = mockk<AuthDataStore>()
+        val marker = "sign-in-marker"
         every { store.authState } returns state
-        coEvery { store.getAuthState() } returns state.value
+        every { store.sessionSnapshot } returns state.map { PersistedSession(it, marker) }
+        coEvery { store.getAuthState() } coAnswers { state.value }
+        coEvery { store.getSessionSnapshot() } coAnswers { PersistedSession(state.value, marker) }
         return store
     }
 
@@ -255,9 +260,12 @@ class PhashSessionTest {
             serverName = "Jellyfin"
         )
 
+        val first = PersistedSession(firstSession, marker = "marker-one")
+        val second = PersistedSession(secondSession, marker = "marker-two")
+
         assertTrue(AccountScope.keyOf(firstSession) != AccountScope.keyOf(secondSession))
-        assertTrue(AccountScope.markerOf(firstSession) != AccountScope.markerOf(secondSession))
-        assertEquals(AccountScope.markerOf(firstSession), AccountScope.markerOf(firstSession))
+        assertTrue(AccountScope.markerOf(first) != AccountScope.markerOf(second))
+        assertEquals(AccountScope.markerOf(first), AccountScope.markerOf(first))
     }
 
     @Test

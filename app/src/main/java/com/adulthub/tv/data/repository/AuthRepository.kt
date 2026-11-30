@@ -1,5 +1,6 @@
 package com.adulthub.tv.data.repository
 
+import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.AuthLoginRequestDto
 import com.adulthub.tv.data.api.AuthRevokeRequestDto
@@ -78,7 +79,7 @@ open class AuthRepository(
                 AuthLoginRequestDto(
                     username = username,
                     password = password,
-                    deviceName = "Adult Hub TV",
+                    deviceName = BuildConfig.CLIENT_NAME,
                     deviceId = clientManager.deviceId
                 )
             )
@@ -137,7 +138,7 @@ open class AuthRepository(
             val api = clientManager.createApi(baseUrl = normalizedUrl)
             val response = api.pairInit(
                 PairingInitRequestDto(
-                    deviceName = "Adult Hub TV",
+                    deviceName = BuildConfig.CLIENT_NAME,
                     deviceId = clientManager.deviceId
                 )
             )
@@ -233,6 +234,9 @@ open class AuthRepository(
 
     suspend fun restoreSession(): AuthState = withContext(Dispatchers.IO) {
         authDataStore.migrateSensitiveValues()
+        // A session stored before sign-in markers existed still has to keep its
+        // identity when the server refreshes its token.
+        authDataStore.ensureSessionMarker()
         settingsDataStore.migrateSensitiveValues()
         sessionMutex.withLock {
             val state = authDataStore.getAuthState()

@@ -4,12 +4,15 @@ import android.app.Application
 import com.adulthub.tv.R
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.AuthState
+import com.adulthub.tv.data.model.ServerInfo
 import com.adulthub.tv.data.repository.AuthRepository
 import com.adulthub.tv.data.repository.LibraryRepository
+import com.adulthub.tv.data.repository.QuickConnectInitResult
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -97,5 +100,71 @@ class AuthViewModelTest {
         val state = viewModel.quickConnectState.value
         assertFalse(state.isPolling)
         assertEquals("Pairing is not supported", state.errorMessage)
+    }
+
+    @Test
+    fun `leaving quick connect stops a pairing that is approved afterwards`() = runTest(dispatcher) {
+        coEvery { authRepository.restoreSession() } returns AuthState.NotAuthenticated
+        coEvery { authRepository.initiateQuickConnect(any()) } returns
+            Result.success(QuickConnectInitResult(code = "123456", secret = "secret"))
+        val approval = CompletableDeferred<Unit>()
+        coEvery { authRepository.checkQuickConnectState(any(), any()) } coAnswers {
+            approval.await()
+            Result.success(true)
+        }
+
+        val viewModel = AuthViewModel(authRepository, libraryRepository, settingsDataStore, context = context)
+        advanceUntilIdle()
+        viewModel.startQuickConnect()
+        advanceUntilIdle()
+
+        // The screen is left while the poll is still running, so the code is not
+        // approved yet; the approval arrives after the user is already gone.
+        viewModel.stopQuickConnect()
+        approval.complete(Unit)
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { authRepository.authenticateQuickConnect(any(), any()) }
+        assertFalse(viewModel.quickConnectState.value.isAuthorized)
+        assertFalse(viewModel.quickConnectState.value.isPolling)
+    }
+
+    @Test
+    fun `a superseded connection attempt does not move the login screen`() = runTest(dispatcher) {
+        coEvery { authRepository.restoreSession() } returns AuthState.NotAuthenticated
+        val slowAnswer = CompletableDeferred<Result<ServerInfo>>()
+        coEvery { authRepository.discoverServer("https://old.example.org") } coAnswers { slowAnswer.await() }
+        coEvery { authRepository.discoverServer("https://new.example.org") } returns Result.success(
+            ServerInfo(
+                id = "adult-hub",
+                name = "Adult Hub",
+                version = "1.0.0",
+                url = "https://new.example.org"
+            )
+        )
+
+        val viewModel = AuthViewModel(authRepository, libraryRepository, settingsDataStore, context = context)
+        advanceUntilIdle()
+
+        viewModel.connectServer("https://old.example.org")
+        advanceUntilIdle()
+        viewModel.connectServer("https://new.example.org")
+        advanceUntilIdle()
+
+        // The address of the abandoned attempt answers last.
+        slowAnswer.complete(
+            Result.success(
+                ServerInfo(
+                    id = "adult-hub",
+                    name = "Adult Hub",
+                    version = "1.0.0",
+                    url = "https://old.example.org"
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        assertEquals("https://new.example.org", viewModel.loginState.value.serverUrl)
+        assertFalse(viewModel.serverState.value.isConnecting)
     }
 }

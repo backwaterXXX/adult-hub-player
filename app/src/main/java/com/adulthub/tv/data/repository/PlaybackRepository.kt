@@ -56,6 +56,10 @@ open class PlaybackRepository(
     /** True while the given owner still is the active sign-in. */
     private fun isActiveOwner(owner: SessionIdentity?): Boolean = owner == null || owner == currentSessionIdentity()
 
+    internal fun updatePlayedStatus(itemId: String, isPlayed: Boolean) {
+        itemPlayedStatus[itemId] = isPlayed
+    }
+
     open suspend fun resolvePlaybackInfo(
         item: TvItem,
         variantId: String? = null

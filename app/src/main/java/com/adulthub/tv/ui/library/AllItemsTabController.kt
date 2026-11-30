@@ -279,6 +279,7 @@ internal class AllItemsTabController(
     fun onSurpriseMeClicked() {
         scope.launch {
             val filters = uiState.value.allState
+            val generation = allItemsGeneration
             val item = libraryRepository.getRandomItemFiltered(
                 genreIds = listOfNotNull(filters.selectedGenre?.id?.toUuidOrNull()),
                 studioIds = listOfNotNull(filters.selectedStudio?.id?.toUuidOrNull()),
@@ -286,12 +287,22 @@ internal class AllItemsTabController(
                 genres = listOfNotNull(filters.selectedGenre?.name),
                 studios = listOfNotNull(filters.selectedStudio?.name),
                 performerId = filters.selectedPerformer?.id,
+                minDuration = filters.durationFilter.minMinutes?.takeIf { it > 0 }?.times(60),
+                maxDuration = filters.durationFilter.maxMinutes?.times(60),
+                quality = filters.quality.queryValue,
+                excludedTags = filters.excludedTags,
                 filters = buildSet {
                     if (filters.favoritesOnly) add(ItemFilter.IS_FAVORITE)
                     if (filters.unwatchedOnly) add(ItemFilter.IS_UNPLAYED)
                 }
-            ).getOrNull() ?: filters.items.shuffled().firstOrNull()
-            item?.let { navEvents.emit(LibraryNavEvent.NavigateToItemDetail(it.id)) }
+            ).getOrElse {
+                applyAllItemsFilters(filters.items, filters.durationFilter, filters.excludedTags, filters.unwatchedOnly)
+                    .filter { filters.quality.queryValue == null || it.quality == filters.quality.queryValue }
+                    .randomOrNull()
+            }
+            if (generation == allItemsGeneration) {
+                item?.let { navEvents.emit(LibraryNavEvent.NavigateToItemDetail(it.id)) }
+            }
         }
     }
 }

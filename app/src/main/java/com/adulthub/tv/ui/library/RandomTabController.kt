@@ -99,7 +99,7 @@ internal class RandomTabController(
         return RandomSample(
             items = page.items.shuffled(),
             totalCount = totalCount,
-            hasMore = page.items.isNotEmpty()
+            hasMore = page.fetchedItemCount > 0
         )
     }
 

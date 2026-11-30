@@ -458,7 +458,11 @@ class LibraryViewModelTest {
             personIds: List<UUID>,
             genres: List<String>,
             studios: List<String>,
-            performerId: String?
+            performerId: String?,
+            minDuration: Int?,
+            maxDuration: Int?,
+            quality: String?,
+            excludedTags: Set<String>
         ): Result<TvItem?> {
             randomGenreIds = genreIds
             randomFilters = filters

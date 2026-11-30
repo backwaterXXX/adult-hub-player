@@ -125,7 +125,7 @@ If your **Adult Hub** server runs on a different local network, on a remote serv
 <br>
 There are no third-party trackers, no analytics SDKs, and no telemetry. The app talks to three kinds of hosts, and only these:
 <ul>
-<li><strong>Your Adult Hub server</strong> (the address you enter): sign-in, catalogue, search, favourites, and the watch progress it keeps in sync. Every progress report (position, played flag) is sent to that server under your account, so a video started on the TV can be resumed on a phone with the same login. The server therefore stores viewing progress; a search query reaches it as a request parameter, while the list of your recent queries stays on the device.</li>
+<li><strong>Your Adult Hub server</strong> (the address you enter): sign-in, catalogue, search, favourites, and the watch progress it keeps in sync. Playback progress reports are sent to your Adult Hub server under your account. For Telegram videos, the app uses the resume position saved on the current device. The server therefore stores viewing progress; a search query reaches it as a request parameter, while the list of your recent queries stays on the device.</li>
 <li><strong>Your optional Resolver proxy</strong>: channel playlists and video streams.</li>
 <li><strong>GitHub</strong> (<code>api.github.com</code>): the update check, which asks for the latest release of this project at most once a day while automatic updates are enabled. It carries no account data and no viewing data, and can be switched off in Settings.</li>
 </ul>

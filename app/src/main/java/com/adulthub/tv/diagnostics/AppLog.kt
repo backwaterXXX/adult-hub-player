@@ -28,6 +28,13 @@ object AppLog {
 
     // The separator may also be a JSON style colon, optionally quoted.
     private val secretPattern = Regex("(?i)\\b(token|authorization|password|api[_-]?key)\\b[\\\"']?\\s*[:=]\\s*[\\\"']?[^\\s,;\\\"'}]+")
+
+    // `Authorization: Bearer <credential>` and `Basic <base64>` keep the credential after
+    // the space, so this rule runs before [secretPattern]; that rule alone would stop at
+    // the scheme and leave the credential in the export.
+    private val credentialPattern = Regex(
+        "(?i)\\b(token|authorization|api[_-]?key)\\b[\\\"']?\\s*[:=]\\s*[\\\"']?(?:bearer|basic|digest|negotiate)\\s+[^\\s,;\\\"'}]+"
+    )
     private val identifierPattern = Regex("(?i)\\b(item|video|user|session|media[_-]?source)[_-]?id\\b[\\\"']?\\s*[:=]\\s*[\\\"']?[^\\s,;\\\"'}]+")
     private val titlePattern = Regex("(?i)\\b(title|filename|file[_-]?name)\\b[\\\"']?\\s*[:=]\\s*[^,;\\n]+")
 
@@ -79,6 +86,7 @@ object AppLog {
 
     internal fun redact(message: String): String = message
         .replace(urlPattern, "[URL]")
+        .replace(credentialPattern, "$1=[REDACTED]")
         .replace(secretPattern, "$1=[REDACTED]")
         .replace(identifierPattern, "$1=[REDACTED]")
         .replace(titlePattern, "$1=[REDACTED]")
