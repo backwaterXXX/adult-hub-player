@@ -14,6 +14,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -140,6 +141,7 @@ class PlaybackRepositoryTest {
             accessToken = "token",
             userId = "u1"
         )
+        every { clientManager.createApi("https://adulthub.example.com", "token") } returns mockApi
         coEvery { settingsDataStore.requireAllowedServiceUrl(any(), any()) } returns com.adulthub.tv.data.network.ServiceUrl(
             normalized = "https://adulthub.example.com",
             origin = "https://adulthub.example.com",
@@ -177,6 +179,12 @@ class PlaybackRepositoryTest {
         val mockApi = mockk<AdultHubApi>(relaxed = true)
 
         every { clientManager.getApiOrNull() } returns mockApi
+        every { clientManager.getSessionSnapshot() } returns com.adulthub.tv.data.api.ClientSession(
+            serverUrl = "https://adulthub.example.com",
+            accessToken = "token",
+            userId = "u1"
+        )
+        every { clientManager.createApi(any(), any()) } returns mockApi
 
         val repository = PlaybackRepository(clientManager, settingsDataStore)
         val canonicalId = "telegram:-100123:456:789"
@@ -202,8 +210,12 @@ class PlaybackRepositoryTest {
 
         every { clientManager.getApiOrNull() } returns mockApi
         // The next account is signed in while the report of the previous one waits.
-        every { clientManager.currentSessionIdentity() } returns
-            SessionIdentity("https://adulthub.example.com", "user-b", generation = 2)
+        every { clientManager.getSessionSnapshot() } returns com.adulthub.tv.data.api.ClientSession(
+            serverUrl = "https://adulthub.example.com",
+            accessToken = "token-b",
+            userId = "user-b",
+            generation = 2
+        )
 
         val repository = PlaybackRepository(clientManager, settingsDataStore)
         val result = repository.reportPlaybackStopped(
@@ -225,8 +237,13 @@ class PlaybackRepositoryTest {
 
         every { clientManager.getApiOrNull() } returns mockApi
         // A token refresh keeps the identity of the session, so the report still counts.
-        every { clientManager.currentSessionIdentity() } returns
-            SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+        every { clientManager.getSessionSnapshot() } returns com.adulthub.tv.data.api.ClientSession(
+            serverUrl = "https://adulthub.example.com",
+            accessToken = "token-a",
+            userId = "user-a",
+            generation = 1
+        )
+        every { clientManager.createApi("https://adulthub.example.com", "token-a") } returns mockApi
 
         val repository = PlaybackRepository(clientManager, settingsDataStore)
         repository.reportPlaybackStopped(
@@ -242,6 +259,60 @@ class PlaybackRepositoryTest {
                 body = match { it.positionSeconds == 20 }
             )
         }
+    }
+
+    @Test
+    fun `a report is sent with the token of the session that owns it`() = runTest {
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        val mockApi = mockk<AdultHubApi>(relaxed = true)
+
+        every { clientManager.getSessionSnapshot() } returns com.adulthub.tv.data.api.ClientSession(
+            serverUrl = "https://adulthub.example.com",
+            accessToken = "token-a",
+            userId = "user-a",
+            generation = 1
+        )
+        every { clientManager.createApi("https://adulthub.example.com", "token-a") } returns mockApi
+        every { clientManager.getApiOrNull() } returns mockk(relaxed = true)
+
+        val repository = PlaybackRepository(clientManager, settingsDataStore)
+        repository.reportPlaybackProgress(
+            itemId = "video-123",
+            mediaSourceId = null,
+            positionTicks = 30L * 10_000_000L,
+            canSeek = true,
+            playMethod = PlayMethod.DIRECT_PLAY,
+            owner = SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+        )
+
+        // The write is pinned to the token that was checked, so a sign-in that lands
+        // between the check and the request cannot receive the previous position.
+        coVerify(exactly = 1) { clientManager.createApi("https://adulthub.example.com", "token-a") }
+        verify(exactly = 0) { clientManager.getApiOrNull() }
+        coVerify(exactly = 1) { mockApi.putWatchProgress(videoId = "video-123", body = any()) }
+    }
+
+    @Test
+    fun `a report of a signed-out session is not sent`() = runTest {
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        val mockApi = mockk<AdultHubApi>(relaxed = true)
+
+        every { clientManager.getSessionSnapshot() } returns null
+        every { clientManager.getApiOrNull() } returns mockApi
+        every { clientManager.createApi(any(), any()) } returns mockApi
+
+        val repository = PlaybackRepository(clientManager, settingsDataStore)
+        repository.reportPlaybackStopped(
+            itemId = "video-123",
+            mediaSourceId = null,
+            positionTicks = 20L * 10_000_000L,
+            owner = SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+        )
+
+        coVerify(exactly = 0) { mockApi.putWatchProgress(any(), any()) }
+        verify(exactly = 0) { clientManager.createApi(any(), any()) }
     }
 
     @Test
@@ -315,6 +386,12 @@ class PlaybackRepositoryTest {
         val mockApi = mockk<AdultHubApi>(relaxed = true)
 
         every { clientManager.getApiOrNull() } returns mockApi
+        every { clientManager.getSessionSnapshot() } returns com.adulthub.tv.data.api.ClientSession(
+            serverUrl = "https://adulthub.example.com",
+            accessToken = "token",
+            userId = "u1"
+        )
+        every { clientManager.createApi(any(), any()) } returns mockApi
 
         val repository = PlaybackRepository(
             clientManager = clientManager,
@@ -385,6 +462,12 @@ class PlaybackRepositoryTest {
 
         every { clientManager.getApi() } returns mockApi
         every { clientManager.getApiOrNull() } returns mockApi
+        every { clientManager.getSessionSnapshot() } returns com.adulthub.tv.data.api.ClientSession(
+            serverUrl = "https://adulthub.example.com",
+            accessToken = "token",
+            userId = "u1"
+        )
+        every { clientManager.createApi(any(), any()) } returns mockApi
         every { clientManager.currentServerUrl } returns "https://adulthub.example.com"
         coEvery { settingsDataStore.requireAllowedServiceUrl(any(), any()) } returns com.adulthub.tv.data.network.ServiceUrl(
             normalized = "https://adulthub.example.com",

@@ -1,5 +1,6 @@
 package com.adulthub.tv.data.repository
 
+import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.api.WatchProgressUpdateDto
@@ -53,8 +54,20 @@ open class PlaybackRepository(
      */
     open fun currentSessionIdentity(): SessionIdentity? = clientManager.currentSessionIdentity()
 
-    /** True while the given owner still is the active sign-in. */
-    private fun isActiveOwner(owner: SessionIdentity?): Boolean = owner == null || owner == currentSessionIdentity()
+    /**
+     * The client of the sign-in that owns a report, or null when it is gone.
+     *
+     * The owner check and the write have to use one session. Resolving the active
+     * session at send time would let a sign-in that lands in between receive the
+     * position of the previous user, so the client is pinned to the token of the
+     * session that owns the report; its requests are never replayed with the token
+     * of another sign-in.
+     */
+    private fun apiForOwner(owner: SessionIdentity?): AdultHubApi? {
+        val session = clientManager.getSessionSnapshot() ?: return null
+        return session.takeIf { owner == null || it.identity == owner }
+            ?.let { clientManager.createApi(it.serverUrl, it.accessToken) }
+    }
 
     internal fun updatePlayedStatus(itemId: String, isPlayed: Boolean) {
         itemPlayedStatus[itemId] = isPlayed
@@ -208,8 +221,7 @@ open class PlaybackRepository(
             }
             // The report belongs to the account that started the playback. An account
             // switch in the meantime must not turn it into a write of the next user.
-            if (!isActiveOwner(owner)) return@capturePlaybackResult
-            val api = clientManager.getApiOrNull() ?: return@capturePlaybackResult
+            val api = apiForOwner(owner) ?: return@capturePlaybackResult
             val posSeconds = (positionTicks / 10_000_000L).toInt()
             val duration = durationSeconds ?: itemDurations[itemId] ?: 0
             val wasPlayed = itemPlayedStatus[itemId] ?: false
@@ -245,8 +257,7 @@ open class PlaybackRepository(
             }
             // The final write of a playback that belongs to the previous account is
             // dropped instead of storing that position on the new account.
-            if (!isActiveOwner(owner)) return@capturePlaybackResult
-            val api = clientManager.getApiOrNull() ?: return@capturePlaybackResult
+            val api = apiForOwner(owner) ?: return@capturePlaybackResult
             val posSeconds = (positionTicks / 10_000_000L).toInt()
             val duration = durationSeconds ?: itemDurations[itemId] ?: 0
             val wasPlayed = itemPlayedStatus[itemId] ?: false
