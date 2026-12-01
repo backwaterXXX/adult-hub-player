@@ -295,11 +295,11 @@ class LibraryViewModelTest {
         viewModel.setDurationFilter(DurationFilter.MEDIUM)
         advanceUntilIdle()
         assertEquals(900, fakeLibraryRepository.lastMinDuration)
-        assertEquals(2400, fakeLibraryRepository.lastMaxDuration)
+        assertEquals(3600, fakeLibraryRepository.lastMaxDuration)
 
         viewModel.setDurationFilter(DurationFilter.LONG)
         advanceUntilIdle()
-        assertEquals(2400, fakeLibraryRepository.lastMinDuration)
+        assertEquals(3600, fakeLibraryRepository.lastMinDuration)
         assertNull(fakeLibraryRepository.lastMaxDuration)
     }
 

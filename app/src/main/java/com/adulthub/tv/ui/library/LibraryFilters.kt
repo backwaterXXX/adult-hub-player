@@ -26,8 +26,8 @@ internal fun applyAllItemsFilters(
         when (durationFilter) {
             DurationFilter.ALL -> true
             DurationFilter.SHORT -> durationMinutes in 1..14
-            DurationFilter.MEDIUM -> durationMinutes in 15..40
-            DurationFilter.LONG -> durationMinutes > 40
+            DurationFilter.MEDIUM -> durationMinutes in 15..60
+            DurationFilter.LONG -> durationMinutes > 60
         }
     }
 }
@@ -49,8 +49,8 @@ internal fun applyChannelFilters(
         when (durationFilter) {
             DurationFilter.ALL -> true
             DurationFilter.SHORT -> minutes in 1..14
-            DurationFilter.MEDIUM -> minutes in 15..40
-            DurationFilter.LONG -> minutes > 40
+            DurationFilter.MEDIUM -> minutes in 15..60
+            DurationFilter.LONG -> minutes > 60
         }
     }
     return sortChannelVideos(filtered, mode)

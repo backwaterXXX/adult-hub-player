@@ -174,7 +174,7 @@ class LibraryChannelsTabTest {
     @Test
     fun `channel filtering automatically advances when a page has no visible videos`() = runTest(testDispatcher) {
         val shortVideo = VideoDto(id = "short", title = "Short video", duration = 30.0)
-        val longVideo = VideoDto(id = "long", title = "Long video", duration = 3_600.0)
+        val longVideo = VideoDto(id = "long", title = "Long video", duration = 4_200.0)
         fakeChannelRepository.channelHistoryResults[null] = Result.success(
             ChannelHistoryPage(listOf(shortVideo), 500L, true, 2)
         )
@@ -282,7 +282,7 @@ class LibraryChannelsTabTest {
     @Test
     fun `channel duration filtering filters channelVideos`() = runTest(testDispatcher) {
         val shortVideo = VideoDto(id = "v-1", title = "Short Clip", duration = 300.0)
-        val longVideo = VideoDto(id = "v-2", title = "Long Scene", duration = 3000.0)
+        val longVideo = VideoDto(id = "v-2", title = "Long Scene", duration = 4200.0)
         fakeChannelRepository.channelHistoryResult = Result.success(
             ChannelHistoryPage(videos = listOf(shortVideo, longVideo), nextOffsetId = null, hasMore = false, messageCount = 2)
         )

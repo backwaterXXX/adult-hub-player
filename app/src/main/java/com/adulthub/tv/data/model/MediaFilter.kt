@@ -6,8 +6,8 @@ import com.adulthub.tv.R
 enum class DurationFilter(@StringRes val labelRes: Int, val minMinutes: Int?, val maxMinutes: Int?) {
     ALL(R.string.filter_all, null, null),
     SHORT(R.string.duration_short, 0, 15),
-    MEDIUM(R.string.duration_medium, 15, 40),
-    LONG(R.string.duration_long, 40, null);
+    MEDIUM(R.string.duration_medium, 15, 60),
+    LONG(R.string.duration_long, 60, null);
 
     fun matchesMinutes(minutes: Int?): Boolean {
         if (this == ALL) return true
