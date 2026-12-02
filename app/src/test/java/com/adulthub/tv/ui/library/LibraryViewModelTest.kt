@@ -27,7 +27,8 @@ import io.mockk.mockk
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -77,8 +78,8 @@ class LibraryViewModelTest {
     }
 
     @After
-    fun tearDown() {
-        createdViewModels.forEach { it.viewModelScope.cancel() }
+    fun tearDown() = runTest(testDispatcher) {
+        createdViewModels.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
         createdViewModels.clear()
         Dispatchers.resetMain()
     }

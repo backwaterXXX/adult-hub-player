@@ -75,7 +75,26 @@ jobs:
         # The Android variant tasks (detektTvDebug, ...) source from AGP's src/*/kotlin
         # directories, which this project does not use (all Kotlin lives in src/*/java), so
         # they analyzed zero files and reported empty SARIFs.
-        run: ./gradlew ktlintCheck detekt testTvDebugUnitTest testMobileDebugUnitTest lintTvDebug lintMobileDebug lintTvRelease lintMobileRelease compileTvReleaseKotlin compileMobileReleaseKotlin minifyTvReleaseWithR8 minifyMobileReleaseWithR8 assembleTvDebug assembleMobileDebug assembleTvDebugAndroidTest assembleMobileDebugAndroidTest --no-daemon
+        #
+        # These tasks also download the dependency graph, and Maven Central answers 429
+        # under load even after a clean configuration. Retry only when the log shows that
+        # kind of repository error, so a real build failure still fails the first attempt;
+        # the Gradle cache keeps a retry cheap.
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            status=0
+            ./gradlew ktlintCheck detekt testTvDebugUnitTest testMobileDebugUnitTest lintTvDebug lintMobileDebug lintTvRelease lintMobileRelease compileTvReleaseKotlin compileMobileReleaseKotlin minifyTvReleaseWithR8 minifyMobileReleaseWithR8 assembleTvDebug assembleMobileDebug assembleTvDebugAndroidTest assembleMobileDebugAndroidTest --no-daemon 2>&1 | tee gradle-build.log || status=$?
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -Eq 'status code (429|5[0-9][0-9])|Could not (GET|HEAD)|Connection reset|Read timed out|Connect timed out' gradle-build.log; then
+              exit "$status"
+            fi
+            echo "Gradle hit a transient repository error (attempt $attempt/3); retrying in 60s" >&2
+            sleep 60
+          done
+          exit 1
 
       - name: Check the pinned signing certificate
         run: |

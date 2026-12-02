@@ -13,6 +13,13 @@ internal data class ResumePlan(
     val pendingResumePositionMs: Long?
 )
 
+internal suspend fun resumePlanForItem(item: TvItem, resume: Boolean?, handoffPositionMs: Long?, store: TelegramProgressStore?): ResumePlan {
+    if (handoffPositionMs == null) return computeResumePlan(item, resume, store)
+    val durationMs = (item.runtimeTicks ?: 0L) / 10_000L
+    val position = if (durationMs > 0) handoffPositionMs.coerceAtMost((durationMs - 1_000L).coerceAtLeast(0L)) else handoffPositionMs
+    return ResumePlan(startPositionMs = position, pendingResumePositionMs = null)
+}
+
 internal suspend fun resolveCachedOrFallbackItem(
     context: Context,
     itemId: String,

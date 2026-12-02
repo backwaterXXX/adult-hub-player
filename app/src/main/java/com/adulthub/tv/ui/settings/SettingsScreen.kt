@@ -226,6 +226,9 @@ private fun SettingsSectionsList(
         item(key = "section_playback_controls") {
             SettingsPlaybackControlsCard(uiState = uiState, viewModel = viewModel)
         }
+        item(key = "section_playback_receiver") {
+            SettingsPlaybackReceiverCard()
+        }
         item(key = "section_resolver") {
             SettingsResolverCard(uiState = uiState, viewModel = viewModel, isMobile = isMobile)
         }

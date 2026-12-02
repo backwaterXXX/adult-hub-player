@@ -56,6 +56,8 @@ fun MobileAppNavigation(modifier: Modifier = Modifier) {
     val nav = rememberNavController()
     val auth: AuthViewModel = koinViewModel()
 
+    ReceivePlaybackEffect(nav)
+
     LaunchedEffect(auth) {
         auth.navEvents.collect { event ->
             val destination = when (event) {

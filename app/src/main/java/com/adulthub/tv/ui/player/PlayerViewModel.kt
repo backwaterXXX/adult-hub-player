@@ -134,7 +134,7 @@ class PlayerViewModel(
     private val _finalizationCompleted = MutableStateFlow(false)
     val finalizationCompleted: StateFlow<Boolean> = _finalizationCompleted.asStateFlow()
 
-    fun loadItem(itemId: String, resume: Boolean? = null) {
+    fun loadItem(itemId: String, resume: Boolean? = null, handoffPositionMs: Long? = null) {
         val playbackRequestId = ++playbackRequestCounter
         loadItemJob?.cancel()
         _isLoadingRandom.value = false
@@ -181,7 +181,7 @@ class PlayerViewModel(
                 return@launch
             }
 
-            val resumePlan = computeResumePlan(item, resume, telegramProgressStore)
+            val resumePlan = resumePlanForItem(item, resume, handoffPositionMs, telegramProgressStore)
             if (playbackRequestId != playbackRequestCounter) return@launch
 
             Log.i(PERF_TAG, "player_ui_ready_ms=${SystemClock.elapsedRealtime() - loadStartedAt}")
