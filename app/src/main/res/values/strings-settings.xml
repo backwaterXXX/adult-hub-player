@@ -50,6 +50,8 @@
     <string name="settings_option_low_ram_on">On (Low-memory)</string>
 
     <!-- Playback controls -->
+    <string name="settings_receive_playback">Receive playback</string>
+    <string name="settings_receive_playback_desc">Allow devices signed in to your account to start playback here while this app is open. Playback already in progress stays on screen.</string>
     <string name="settings_playback_controls_title">Playback controls</string>
     <string name="settings_seek_step_desc">Seek step size for D-pad navigation and remote skip buttons.</string>
     <plurals name="settings_seek_step_sec">

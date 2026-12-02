@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,6 +36,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
 import com.adulthub.tv.R
+import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.di.PLAYBACK_HTTP_CLIENT
 import com.adulthub.tv.player.PhashCoordinator
@@ -44,9 +46,12 @@ import com.adulthub.tv.player.adultHubVideoId
 import com.adulthub.tv.ui.theme.OledBlack
 import java.util.Locale
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
@@ -79,6 +84,8 @@ fun PlayerScreen(
         abs(deltaMs / 1000)
     )
 
+    val handoffClient: AdultHubClientManager = koinInject()
+    val handoff = remember(itemId) { handoffClient.incomingPlayback?.takeIf { it.videoId == itemId } }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isPlaybackEnded by viewModel.isPlaybackEnded.collectAsStateWithLifecycle()
     val isLoadingRandom by viewModel.isLoadingRandom.collectAsStateWithLifecycle()
@@ -182,7 +189,26 @@ fun PlayerScreen(
 
     // Initial load
     LaunchedEffect(itemId, resume, playerManager) {
-        viewModel.loadItem(itemId, resume)
+        viewModel.loadItem(itemId, resume, handoff?.positionSeconds?.times(1_000L))
+    }
+    LaunchedEffect(handoff) {
+        if (handoff == null) return@LaunchedEffect
+        val started = withTimeoutOrNull(32_000L) {
+            snapshotFlow {
+                when {
+                    isPlaying -> true
+                    uiState is PlayerUiState.Error || playerError != null -> false
+                    else -> null
+                }
+            }.filterNotNull().first()
+        } ?: false
+        try {
+            handoffClient.completePlaybackHandoff(handoff, started)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A failed acknowledgment must leave the local player usable.
+        }
     }
 
     val readyState = uiState as? PlayerUiState.Ready

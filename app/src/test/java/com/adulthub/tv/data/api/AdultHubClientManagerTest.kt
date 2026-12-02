@@ -5,6 +5,10 @@ import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.AuthState
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
+import io.mockk.coEvery
+import io.mockk.coVerify
+import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
@@ -18,6 +22,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AdultHubClientManagerTest {
+
+    @Test
+    fun `handoff retains result until acknowledgment succeeds`() = runTest {
+        val manager = spyk(AdultHubClientManager(mockk(relaxed = true), mockk(relaxed = true)))
+        val api = mockk<AdultHubApi>()
+        manager.updateSession("https://example.test", "token", "user")
+        manager.playbackReceiverOwner.value = manager.currentSessionIdentity()
+        val command = PlaybackHandoffDto("request", "video", 0)
+        manager.incomingPlayback = command
+        every { manager.getApiOrNull() } returns api
+        coEvery { api.acknowledgePlayback(any(), any()) } throws java.io.IOException("offline") andThen Unit
+
+        try {
+            manager.completePlaybackHandoff(command, true)
+        } catch (_: java.io.IOException) { }
+        assertEquals(command to true, manager.pendingPlaybackResult)
+        manager.completePlaybackHandoff(command, false)
+        coVerify(exactly = 2) { api.acknowledgePlayback("request", PlaybackHandoffStatusDto("started")) }
+        assertNull(manager.incomingPlayback)
+        assertNull(manager.pendingPlaybackResult)
+    }
 
     @Test
     fun `AuthState toString redacts access and refresh tokens`() {

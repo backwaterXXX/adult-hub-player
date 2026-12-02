@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.koin.compose.koinInject
+import com.adulthub.tv.data.api.AdultHubClientManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -179,6 +182,28 @@ internal fun SettingsPlaybackControlsCard(uiState: SettingsUiState, viewModel: S
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsPlaybackReceiverCard() {
+    val client: AdultHubClientManager = koinInject()
+    val owner = client.playbackReceiverOwner.collectAsStateWithLifecycle().value
+    val current = client.currentSessionIdentity() ?: return
+    val enabled = owner == current
+    SettingsCard(title = stringResource(R.string.settings_receive_playback)) {
+        Column {
+            Text(
+                text = stringResource(R.string.settings_receive_playback_desc),
+                style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondary)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            TvChoiceChip(
+                label = stringResource(if (enabled) R.string.settings_value_on else R.string.settings_value_off),
+                isSelected = enabled,
+                onClick = { client.playbackReceiverOwner.value = if (enabled) null else current }
+            )
         }
     }
 }
