@@ -46,6 +46,22 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: manual
 
+      # Resolving the plugin markers on a cold cache asks the Gradle Plugin Portal
+      # and Maven Central, and either can answer with a transient error ("Plugin ...
+      # was not found in any of the following sources") that has nothing to do with
+      # the analysed commit. Configuration runs that resolution, so retry it on a
+      # cheap task; a real configuration error still fails after the last attempt.
+      - name: Warm the Gradle configuration
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew help --no-daemon; then
+              exit 0
+            fi
+            echo "Gradle configuration failed (attempt $attempt/3); retrying in 30s" >&2
+            sleep 30
+          done
+          exit 1
+
       - name: Build for CodeQL
         run: ./gradlew ${{ matrix.build-command }} --no-daemon
 

@@ -103,6 +103,8 @@ fun AppNavigation(
     navController: NavHostController = rememberNavController(),
     authViewModel: AuthViewModel = koinViewModel()
 ) {
+    ReceivePlaybackEffect(navController)
+
     LaunchedEffect(authViewModel) {
         authViewModel.navEvents.collect { event ->
             when (event) {

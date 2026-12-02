@@ -121,9 +121,9 @@
 
     <!-- Privacy & Data -->
     <string name="settings_privacy_title">Privacy &amp; Data</string>
-    <string name="settings_clear_history">Clear watch history</string>
+    <string name="settings_clear_history">Clear local watch history</string>
     <string name="settings_clear_history_desc">Remove all items from your local watch history</string>
-    <string name="settings_clear_history_done">Watch history cleared</string>
+    <string name="settings_clear_history_done">Local watch history cleared</string>
     <string name="settings_clear_search">Clear search history</string>
     <string name="settings_clear_search_desc">Remove recent search queries and cached results</string>
     <string name="settings_clear_search_done">Search history cleared</string>

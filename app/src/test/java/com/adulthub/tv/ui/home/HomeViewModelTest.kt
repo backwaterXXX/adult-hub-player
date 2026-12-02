@@ -1,8 +1,12 @@
 package com.adulthub.tv.ui.home
 
 import android.app.Application
+import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.CatalogVideoItemDto
+import com.adulthub.tv.data.api.CatalogVideoListResponseDto
 import com.adulthub.tv.data.local.SettingsDataStore
+import com.adulthub.tv.data.local.WatchHistoryStore
 import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.TvCategory
 import com.adulthub.tv.data.model.TvItem
@@ -190,8 +194,29 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun `loadWatchHistory shows a video watched on another device`() = runTest(testDispatcher) {
+        val api = mockk<AdultHubApi>()
+        every { clientManager.getApiOrNull() } returns api
+        coEvery { api.getVideos(limit = WatchHistoryStore.MAX_HISTORY_ENTRIES, sort = "last_watched") } returns CatalogVideoListResponseDto(
+            items = listOf(CatalogVideoItemDto(id = "shared", title = "Shared movie"))
+        )
+        val viewModel = HomeViewModel(
+            libraryRepository = fakeLibraryRepository,
+            personRepository = fakePersonRepository,
+            settingsDataStore = settingsDataStore,
+            clientManager = clientManager,
+            telegramProgressStore = null,
+            context = context
+        )
+
+        advanceUntilIdle()
+
+        assertEquals(listOf("shared"), viewModel.uiState.value.watchHistorySection.items.map { it.id })
+    }
+
+    @Test
     fun `loadWatchHistory refreshes unplayed records with server progress and skips played ones`() = runTest(testDispatcher) {
-        val watchHistoryStore = mockk<com.adulthub.tv.data.local.WatchHistoryStore>(relaxed = true)
+        val watchHistoryStore = mockk<WatchHistoryStore>(relaxed = true)
         val records = listOf(
             com.adulthub.tv.data.local.WatchHistoryRecord(
                 itemId = "movie-1",
@@ -209,6 +234,7 @@ class HomeViewModelTest {
         every { watchHistoryStore.history } returns kotlinx.coroutines.flow.flowOf(records)
         val api = mockk<com.adulthub.tv.data.api.AdultHubApi>(relaxed = true)
         every { clientManager.getApiOrNull() } returns api
+        coEvery { api.getVideos(limit = WatchHistoryStore.MAX_HISTORY_ENTRIES, sort = "last_watched") } throws java.io.IOException()
         coEvery { api.getWatchProgress("movie-1") } returns com.adulthub.tv.data.api.WatchProgressDto(
             videoId = "movie-1",
             positionSeconds = 45,

@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -436,6 +437,23 @@ class AdultHubClientManager(
      * that work is dropped instead of landing in the next account.
      */
     fun currentSessionIdentity(): SessionIdentity? = sessionRef?.identity
+
+    internal val playbackReceiverOwner = MutableStateFlow<SessionIdentity?>(null)
+    internal var incomingPlayback: PlaybackHandoffDto? = null
+    internal var pendingPlaybackResult: Pair<PlaybackHandoffDto, Boolean>? = null
+
+    internal suspend fun completePlaybackHandoff(command: PlaybackHandoffDto, started: Boolean) {
+        if (incomingPlayback != command || playbackReceiverOwner.value != currentSessionIdentity()) return
+        val result = pendingPlaybackResult ?: (command to started).also { pendingPlaybackResult = it }
+        try {
+            val api = getApiOrNull() ?: return
+            api.acknowledgePlayback(result.first.id, PlaybackHandoffStatusDto(if (result.second) "started" else "failed"))
+        } catch (error: retrofit2.HttpException) {
+            if (error.code() != 409) throw error
+        }
+        if (incomingPlayback == result.first) incomingPlayback = null
+        if (pendingPlaybackResult == result) pendingPlaybackResult = null
+    }
 
     @Synchronized
     fun updateTokensIfMatches(

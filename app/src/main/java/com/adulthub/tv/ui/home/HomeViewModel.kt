@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.toTvItem
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.TelegramProgressStore
 import com.adulthub.tv.data.local.WatchHistoryStore
@@ -19,6 +20,7 @@ import com.adulthub.tv.ui.components.userFacingMessage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -162,9 +164,19 @@ class HomeViewModel(
         watchHistoryJob?.cancel()
         watchHistoryJob = viewModelScope.launch {
             _uiState.update { it.copy(watchHistorySection = it.watchHistorySection.copy(isLoading = true, errorMessage = null)) }
+            val api = clientManager.getApiOrNull()
+            val baseUrl = clientManager.currentServerUrl.orEmpty()
+            val sharedHistory = runCatching {
+                api?.getVideos(limit = WatchHistoryStore.MAX_HISTORY_ENTRIES, sort = "last_watched")
+            }.getOrNull()
+            ensureActive()
+            if (sharedHistory != null) {
+                val items = filterExcluded(sharedHistory.items.map { it.toTvItem(baseUrl) })
+                _uiState.update { it.copy(watchHistorySection = SectionState(items = items)) }
+                return@launch
+            }
             val records = watchHistoryStore?.history?.firstOrNull().orEmpty()
             val validRecords = records.filter { it.itemId.isNotBlank() }
-            val api = clientManager.getApiOrNull()
             // The per-record progress refresh runs with bounded parallelism (like the category
             // rows) instead of one call after another, so a full history does not serialize
             // dozens of round-trips behind the home screen.

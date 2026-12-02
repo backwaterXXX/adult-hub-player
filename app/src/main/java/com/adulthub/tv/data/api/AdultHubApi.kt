@@ -11,6 +11,18 @@ import retrofit2.http.Query
 
 interface AdultHubApi {
 
+    @PUT("api/v1/handoff/receive")
+    suspend fun receivePlayback(@Body body: PlaybackReceiverDto): PlaybackInboxDto
+
+    @PUT("api/v1/handoff/receive/{request_id}")
+    suspend fun acknowledgePlayback(
+        @Path("request_id") id: String,
+        @Body body: PlaybackHandoffStatusDto
+    )
+
+    @DELETE("api/v1/handoff/receive")
+    suspend fun stopReceivingPlayback()
+
     @GET("api/v1/version")
     suspend fun getVersion(): VersionDiscoveryDto
 

@@ -21,9 +21,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.adulthub.tv.R
+import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.BufferProfile
 import com.adulthub.tv.diagnostics.DeviceDiagnostics
 import com.adulthub.tv.ui.components.TvChoiceChip
@@ -31,6 +33,7 @@ import com.adulthub.tv.ui.theme.NeonPink
 import com.adulthub.tv.ui.theme.SurfaceDark
 import com.adulthub.tv.ui.theme.TextPrimary
 import com.adulthub.tv.ui.theme.TextSecondary
+import org.koin.compose.koinInject
 
 /** Network buffer profile. Mobile shows the profiles as a list, TV as chips. */
 @Composable
@@ -179,6 +182,28 @@ internal fun SettingsPlaybackControlsCard(uiState: SettingsUiState, viewModel: S
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsPlaybackReceiverCard() {
+    val client: AdultHubClientManager = koinInject()
+    val owner = client.playbackReceiverOwner.collectAsStateWithLifecycle().value
+    val current = client.currentSessionIdentity() ?: return
+    val enabled = owner == current
+    SettingsCard(title = stringResource(R.string.settings_receive_playback)) {
+        Column {
+            Text(
+                text = stringResource(R.string.settings_receive_playback_desc),
+                style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondary)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            TvChoiceChip(
+                label = stringResource(if (enabled) R.string.settings_value_on else R.string.settings_value_off),
+                isSelected = enabled,
+                onClick = { client.playbackReceiverOwner.value = if (enabled) null else current }
+            )
         }
     }
 }
