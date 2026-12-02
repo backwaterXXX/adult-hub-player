@@ -14,8 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -444,8 +444,7 @@ class AdultHubClientManager(
 
     internal suspend fun completePlaybackHandoff(command: PlaybackHandoffDto, started: Boolean) {
         if (incomingPlayback != command || playbackReceiverOwner.value != currentSessionIdentity()) return
-        if (pendingPlaybackResult == null) pendingPlaybackResult = command to started
-        val result = pendingPlaybackResult ?: return
+        val result = pendingPlaybackResult ?: (command to started).also { pendingPlaybackResult = it }
         try {
             val api = getApiOrNull() ?: return
             api.acknowledgePlayback(result.first.id, PlaybackHandoffStatusDto(if (result.second) "started" else "failed"))

@@ -181,14 +181,7 @@ class PlayerViewModel(
                 return@launch
             }
 
-            val resumePlan = if (handoffPositionMs == null) {
-                computeResumePlan(item, resume, telegramProgressStore)
-            } else {
-                val durationMs = (item.runtimeTicks ?: 0L) / 10_000L
-                val position = if (durationMs > 0) handoffPositionMs.coerceAtMost((durationMs - 1_000L).coerceAtLeast(0L))
-                    else handoffPositionMs
-                ResumePlan(startPositionMs = position, pendingResumePositionMs = null)
-            }
+            val resumePlan = resumePlanForItem(item, resume, handoffPositionMs, telegramProgressStore)
             if (playbackRequestId != playbackRequestCounter) return@launch
 
             Log.i(PERF_TAG, "player_ui_ready_ms=${SystemClock.elapsedRealtime() - loadStartedAt}")
