@@ -34,3 +34,10 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "ci"
+    groups:
+      # CodeQL refuses to run when its steps disagree on the version: "Loaded a
+      # configuration file for version X, but running version Y". Keeping init and
+      # analyze in one pull request is the only way such a bump can pass.
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
