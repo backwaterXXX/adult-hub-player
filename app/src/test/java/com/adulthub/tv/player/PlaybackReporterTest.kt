@@ -36,6 +36,7 @@ class PlaybackReporterTest {
 
     @After
     fun tearDown() {
+        testDispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 

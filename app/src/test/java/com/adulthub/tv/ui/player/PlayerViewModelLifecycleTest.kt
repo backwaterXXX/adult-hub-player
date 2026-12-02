@@ -65,6 +65,7 @@ class PlayerViewModelLifecycleTest {
 
     @After
     fun tearDown() {
+        testDispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 

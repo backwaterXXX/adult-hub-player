@@ -81,6 +81,11 @@ class LibraryViewModelTest {
     fun tearDown() = runTest(testDispatcher) {
         createdViewModels.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
         createdViewModels.clear()
+        // A cancelled coroutine still resumes on its dispatcher, which is Main here.
+        // Run those already-due continuations before resetMain, otherwise one of them
+        // resumes after the platform dispatcher is gone and fails whichever test runs
+        // next in this JVM with "Dispatchers.Main was accessed ... after resetMain()".
+        testDispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 

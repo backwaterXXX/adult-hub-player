@@ -53,6 +53,7 @@ class PersonDetailViewModelTest {
 
     @After
     fun tearDown() {
+        testDispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 

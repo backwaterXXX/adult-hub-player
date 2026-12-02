@@ -46,6 +46,7 @@ class AuthViewModelTest {
 
     @After
     fun tearDown() {
+        dispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 

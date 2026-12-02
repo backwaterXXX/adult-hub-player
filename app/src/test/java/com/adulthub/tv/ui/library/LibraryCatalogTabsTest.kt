@@ -62,6 +62,7 @@ class LibraryCatalogTabsTest {
     fun tearDown() {
         createdViewModels.forEach { it.viewModelScope.cancel() }
         createdViewModels.clear()
+        testDispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 
