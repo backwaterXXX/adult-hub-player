@@ -365,6 +365,14 @@ class PlayerViewModel(
         val playbackInfo = playbackRepository
             .resolvePlaybackInfo(ready.item, selectedVariantId)
             .getOrNull() ?: return null
+        if (selectedVariantId != null && playbackInfo.variantId == null) {
+            selectedVariantId = null
+            _quality.value = _quality.value.copy(
+                options = buildQualityOptions(qualityVariants, null),
+                qualityUnavailableMessage = null
+            )
+            _qualityMessage.value = context.getString(R.string.player_error_quality_unavailable)
+        }
         return playbackInfo.streamUrl.takeIf { it.isNotBlank() }
     }
 

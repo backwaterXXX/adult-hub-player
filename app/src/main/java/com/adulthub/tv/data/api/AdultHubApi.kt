@@ -116,7 +116,11 @@ interface AdultHubApi {
     ): CatalogChannelListResponseDto
 
     @GET("api/v1/playback/{video_id}")
-    suspend fun getPlaybackDescriptor(@Path("video_id") videoId: String, @Query("source_id") sourceId: String? = null): PlaybackDescriptorDto
+    suspend fun getPlaybackDescriptor(
+        @Path("video_id") videoId: String,
+        @Query("source_id") sourceId: String? = null,
+        @Query("include_sources") includeSources: Boolean = false
+    ): PlaybackDescriptorDto
 
     @GET("api/v1/user/watch/{video_id}")
     suspend fun getWatchProgress(@Path("video_id") videoId: String): WatchProgressDto

@@ -13,6 +13,7 @@ import com.adulthub.tv.data.resolver.VideoVariant
 import com.adulthub.tv.data.resolver.VideoVariantsResult
 import com.adulthub.tv.data.resolver.classifyVariantsError
 import com.adulthub.tv.diagnostics.AppLog as Log
+import retrofit2.HttpException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +92,16 @@ open class PlaybackRepository(
 
             val api = clientManager.getApi()
             val sourceParts = variantId?.takeIf { it.startsWith("source:") }?.split(':', limit = 3)
-            val descriptor = api.getPlaybackDescriptor(item.id, sourceParts?.getOrNull(1))
+            var resolvedVariantId = variantId
+            var selectionUnavailable = false
+            var descriptor = try {
+                api.getPlaybackDescriptor(item.id, sourceParts?.getOrNull(1))
+            } catch (error: HttpException) {
+                if (error.code() != 404 || variantId == null) throw error
+                selectionUnavailable = true
+                resolvedVariantId = null
+                api.getPlaybackDescriptor(item.id)
+            }
 
             val durationSec = descriptor.durationSeconds?.toInt()
                 ?: item.runtimeTicks?.div(10_000_000L)?.toInt()
@@ -100,8 +110,15 @@ open class PlaybackRepository(
                 itemDurations[item.id] = durationSec
             }
 
-            val selectedVariantId = (sourceParts?.getOrNull(2) ?: variantId)?.trim()?.takeIf { it.isNotEmpty() && it != ORIGINAL_VARIANT_ID }
-            val selectedRendition = descriptor.renditions.firstOrNull { it.id == selectedVariantId }
+            var selectedVariantId = (if (selectionUnavailable) null else sourceParts?.getOrNull(2) ?: variantId)
+                ?.trim()?.takeIf { it.isNotEmpty() && it != ORIGINAL_VARIANT_ID }
+            var selectedRendition = descriptor.renditions.firstOrNull { it.id == selectedVariantId }
+            if (resolvedVariantId != null && selectedVariantId != null && selectedRendition == null) {
+                descriptor = api.getPlaybackDescriptor(item.id)
+                resolvedVariantId = null
+                selectedVariantId = null
+                selectedRendition = null
+            }
             val streamPath = selectedRendition?.streamPath ?: descriptor.streamPath
 
             val session = clientManager.getSessionSnapshot()
@@ -145,7 +162,7 @@ open class PlaybackRepository(
                 container = descriptor.mimeType?.substringAfterLast('/') ?: "mp4",
                 durationMs = descriptor.durationSeconds?.let { (it * 1000).toLong() } ?: item.runtimeTicks?.div(10_000L),
                 resolverVideoId = descriptor.videoId,
-                variantId = variantId?.takeIf { sourceParts != null } ?: selectedVariantId
+                variantId = resolvedVariantId?.takeIf { sourceParts != null } ?: selectedVariantId
             )
             Result.success(playbackInfo)
         } catch (e: CancellationException) {
@@ -161,40 +178,36 @@ open class PlaybackRepository(
         }
         return try {
             val api = clientManager.getApiOrNull() ?: return VideoVariantsResult.OriginalOnly
-            val descriptor = api.getPlaybackDescriptor(resolverVideoId)
-            if (descriptor.renditions.isNotEmpty()) {
-                val automaticVariants = descriptor.renditions.map { r ->
+            val descriptor = api.getPlaybackDescriptor(resolverVideoId, includeSources = true)
+            val automaticVariants = descriptor.renditions.map { r ->
+                VideoVariant(
+                    id = r.id,
+                    isOriginal = r.isDefault,
+                    width = r.width,
+                    height = r.height,
+                    codec = null,
+                    mimeType = r.mimeType,
+                    fileSizeBytes = r.fileSizeBytes,
+                    durationSec = descriptor.durationSeconds,
+                    bitrate = null,
+                    estimatedAverageBitrate = null,
+                    sourceLabel = "Auto".takeIf { descriptor.sources.isNotEmpty() }
+                )
+            }
+            val sourceVariants = descriptor.sources.flatMap { source ->
+                source.renditions.map { r ->
                     VideoVariant(
-                        id = r.id,
-                        isOriginal = r.isDefault,
-                        width = r.width,
-                        height = r.height,
-                        codec = null,
-                        mimeType = r.mimeType,
-                        fileSizeBytes = r.fileSizeBytes,
-                        durationSec = descriptor.durationSeconds,
-                        bitrate = null,
-                        estimatedAverageBitrate = null,
-                        sourceLabel = "Auto".takeIf { descriptor.sources.size > 1 }
+                        id = r.id, isOriginal = r.isDefault,
+                        width = r.width, height = r.height, codec = null,
+                        mimeType = r.mimeType, fileSizeBytes = r.fileSizeBytes,
+                        durationSec = descriptor.durationSeconds, bitrate = null,
+                        estimatedAverageBitrate = null, sourceLabel = source.label
                     )
                 }
-                val sourceVariants = if (descriptor.sources.size > 1) descriptor.sources.flatMap { source ->
-                    source.renditions.map { r ->
-                        VideoVariant(
-                            id = r.id, isOriginal = r.isDefault,
-                            width = r.width, height = r.height, codec = null,
-                            mimeType = r.mimeType, fileSizeBytes = r.fileSizeBytes,
-                            durationSec = descriptor.durationSeconds, bitrate = null,
-                            estimatedAverageBitrate = null, sourceLabel = source.label
-                        )
-                    }
-                } else emptyList()
-                val allVariants = automaticVariants + sourceVariants
-                if (allVariants.size > 1) {
-                    VideoVariantsResult.Available(allVariants)
-                } else {
-                    VideoVariantsResult.OriginalOnly
-                }
+            }
+            val allVariants = automaticVariants + sourceVariants
+            if (allVariants.size > 1) {
+                VideoVariantsResult.Available(allVariants)
             } else {
                 VideoVariantsResult.OriginalOnly
             }

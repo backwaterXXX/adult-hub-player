@@ -363,7 +363,7 @@ class PlaybackRepositoryTest {
                 )
             )
         )
-        coEvery { mockApi.getPlaybackDescriptor("video-123") } returns descriptor
+        coEvery { mockApi.getPlaybackDescriptor("video-123", null, true) } returns descriptor
 
         val repository = PlaybackRepository(
             clientManager = clientManager,
@@ -443,7 +443,7 @@ class PlaybackRepositoryTest {
         val mockApi = mockk<AdultHubApi>(relaxed = true)
 
         every { clientManager.getApiOrNull() } returns mockApi
-        coEvery { mockApi.getPlaybackDescriptor("video-plain") } returns PlaybackDescriptorDto(
+        coEvery { mockApi.getPlaybackDescriptor("video-plain", null, true) } returns PlaybackDescriptorDto(
             videoId = "video-plain",
             streamPath = "stream",
             renditions = emptyList()
