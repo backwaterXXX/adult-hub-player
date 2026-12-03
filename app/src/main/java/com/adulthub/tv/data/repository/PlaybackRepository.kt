@@ -15,11 +15,11 @@ import com.adulthub.tv.data.resolver.VideoVariant
 import com.adulthub.tv.data.resolver.VideoVariantsResult
 import com.adulthub.tv.data.resolver.classifyVariantsError
 import com.adulthub.tv.diagnostics.AppLog as Log
-import retrofit2.HttpException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 
 private const val PLAYBACK_TAG = "PlaybackRepository"
 
