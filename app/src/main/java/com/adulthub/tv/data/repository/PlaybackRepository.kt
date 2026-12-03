@@ -2,6 +2,8 @@ package com.adulthub.tv.data.repository
 
 import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.PlaybackDescriptorDto
+import com.adulthub.tv.data.api.PlaybackRenditionDto
 import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.api.WatchProgressUpdateDto
 import com.adulthub.tv.data.local.SettingsDataStore
@@ -28,6 +30,14 @@ private suspend inline fun <T> capturePlaybackResult(crossinline block: suspend 
 } catch (error: Exception) {
     Result.failure(error)
 }
+
+private data class ResolvedPlaybackSelection(
+    val descriptor: PlaybackDescriptorDto,
+    val rendition: PlaybackRenditionDto?,
+    val selectedVariantId: String?,
+    val resolvedVariantId: String?,
+    val isSourceSelection: Boolean
+)
 
 open class PlaybackRepository(
     private val clientManager: AdultHubClientManager,
@@ -74,6 +84,42 @@ open class PlaybackRepository(
         itemPlayedStatus[itemId] = isPlayed
     }
 
+    private suspend fun resolvePlaybackSelection(
+        api: AdultHubApi,
+        itemId: String,
+        variantId: String?
+    ): ResolvedPlaybackSelection {
+        val sourceParts = variantId?.takeIf { it.startsWith("source:") }?.split(':', limit = 3)
+        var resolvedVariantId = variantId
+        var selectionUnavailable = false
+        var descriptor = try {
+            api.getPlaybackDescriptor(itemId, sourceParts?.getOrNull(1))
+        } catch (error: HttpException) {
+            if (error.code() != 404 || variantId == null) throw error
+            selectionUnavailable = true
+            resolvedVariantId = null
+            api.getPlaybackDescriptor(itemId)
+        }
+
+        var selectedVariantId = (if (selectionUnavailable) null else sourceParts?.getOrNull(2) ?: variantId)
+            ?.trim()?.takeIf { it.isNotEmpty() && it != ORIGINAL_VARIANT_ID }
+        var selectedRendition = descriptor.renditions.firstOrNull { it.id == selectedVariantId }
+        if (resolvedVariantId != null && selectedVariantId != null && selectedRendition == null) {
+            descriptor = api.getPlaybackDescriptor(itemId)
+            resolvedVariantId = null
+            selectedVariantId = null
+            selectedRendition = null
+        }
+
+        return ResolvedPlaybackSelection(
+            descriptor = descriptor,
+            rendition = selectedRendition,
+            selectedVariantId = selectedVariantId,
+            resolvedVariantId = resolvedVariantId,
+            isSourceSelection = sourceParts != null
+        )
+    }
+
     open suspend fun resolvePlaybackInfo(
         item: TvItem,
         variantId: String? = null
@@ -91,17 +137,9 @@ open class PlaybackRepository(
             }
 
             val api = clientManager.getApi()
-            val sourceParts = variantId?.takeIf { it.startsWith("source:") }?.split(':', limit = 3)
-            var resolvedVariantId = variantId
-            var selectionUnavailable = false
-            var descriptor = try {
-                api.getPlaybackDescriptor(item.id, sourceParts?.getOrNull(1))
-            } catch (error: HttpException) {
-                if (error.code() != 404 || variantId == null) throw error
-                selectionUnavailable = true
-                resolvedVariantId = null
-                api.getPlaybackDescriptor(item.id)
-            }
+            val selection = resolvePlaybackSelection(api, item.id, variantId)
+            val descriptor = selection.descriptor
+            val selectedRendition = selection.rendition
 
             val durationSec = descriptor.durationSeconds?.toInt()
                 ?: item.runtimeTicks?.div(10_000_000L)?.toInt()
@@ -110,15 +148,6 @@ open class PlaybackRepository(
                 itemDurations[item.id] = durationSec
             }
 
-            var selectedVariantId = (if (selectionUnavailable) null else sourceParts?.getOrNull(2) ?: variantId)
-                ?.trim()?.takeIf { it.isNotEmpty() && it != ORIGINAL_VARIANT_ID }
-            var selectedRendition = descriptor.renditions.firstOrNull { it.id == selectedVariantId }
-            if (resolvedVariantId != null && selectedVariantId != null && selectedRendition == null) {
-                descriptor = api.getPlaybackDescriptor(item.id)
-                resolvedVariantId = null
-                selectedVariantId = null
-                selectedRendition = null
-            }
             val streamPath = selectedRendition?.streamPath ?: descriptor.streamPath
 
             val session = clientManager.getSessionSnapshot()
@@ -162,7 +191,8 @@ open class PlaybackRepository(
                 container = descriptor.mimeType?.substringAfterLast('/') ?: "mp4",
                 durationMs = descriptor.durationSeconds?.let { (it * 1000).toLong() } ?: item.runtimeTicks?.div(10_000L),
                 resolverVideoId = descriptor.videoId,
-                variantId = resolvedVariantId?.takeIf { sourceParts != null } ?: selectedVariantId
+                variantId = selection.resolvedVariantId?.takeIf { selection.isSourceSelection }
+                    ?: selection.selectedVariantId
             )
             Result.success(playbackInfo)
         } catch (e: CancellationException) {
