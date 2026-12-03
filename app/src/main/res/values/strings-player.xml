@@ -7,8 +7,8 @@
     <!-- Player screen -->
     <string name="player_preparing">Preparing player…</string>
     <string name="player_loading_stream">Loading stream…</string>
-    <string name="player_changing_quality">Changing quality…</string>
-    <string name="player_quality_switch_failure">Could not change quality. Keeping current stream.</string>
+    <string name="player_changing_quality">Changing playback source or quality…</string>
+    <string name="player_quality_switch_failure">Could not change playback source or quality. Keeping current stream.</string>
     <string name="player_stream_refresh_failure">The stream address could not be refreshed. Try again or leave the player.</string>
     <string name="player_seek_forward">+%1$ds</string>
     <string name="player_seek_backward">-%1$ds</string>
@@ -31,7 +31,7 @@
     <string name="player_error_resolve_stream">Failed to resolve video stream</string>
     <string name="player_error_no_random">No random video available</string>
     <string name="player_error_random_resolve">Failed to resolve stream for random video</string>
-    <string name="player_error_quality_unavailable">Could not load available qualities</string>
+    <string name="player_error_quality_unavailable">Could not load available sources or qualities</string>
     <string name="player_error_network">Network error. Please check your connection.</string>
     <string name="player_error_server">Server error loading video stream.</string>
     <string name="player_error_decoder">Audio/video decoder error. Hardware codec failed to decode this stream.</string>
@@ -81,8 +81,8 @@
     <string name="player_time_unknown">--:--</string>
     <string name="player_speed">Speed %1$s×</string>
     <string name="player_speed_value">%1$s×</string>
-    <string name="player_quality_unavailable_retry">Quality: unavailable (retry)</string>
-    <string name="player_quality_retry">Quality: retry</string>
+    <string name="player_quality_unavailable_retry">Sources and qualities: unavailable (retry)</string>
+    <string name="player_quality_retry">Sources and qualities: retry</string>
     <string name="player_quality_selected_prefix">"✓ "</string>
     <string name="player_quality_original">Original</string>
 
@@ -108,8 +108,8 @@
     <string name="player_cd_more">More playback options</string>
     <string name="player_cd_close">Close player</string>
     <string name="player_cd_change_aspect_ratio">Change aspect ratio</string>
-    <string name="player_cd_quality_changing">Changing quality</string>
-    <string name="player_cd_quality">Quality: %1$s</string>
+    <string name="player_cd_quality_changing">Changing playback source or quality</string>
+    <string name="player_cd_quality">Playback source and quality: %1$s</string>
     <string name="player_cd_seek_bar">Playback position</string>
 
     <!-- Video matching status -->

@@ -98,7 +98,7 @@ When you first launch the app, choose how to connect to your Adult Hub server:
 Select the media library you want to browse (e.g., Movies). You can switch libraries anytime from the Settings menu.
 
 ### 3. Adult Hub stream and channel service
-By default, the Resolver origin follows the Adult Hub server address for `.strm` playback, provider channels, and video matching. If your deployment hosts the Resolver separately, set its address under **Settings → Resolver base URL**.
+By default, the Resolver origin follows the Adult Hub server address for playback, provider channels, and video matching. If your deployment hosts the Resolver separately, set its address under **Settings → Resolver base URL**.
 
 ### 4. (Optional) Connecting Across Different Networks via Proxy
 If your **Adult Hub** server runs on a different local network, on a remote server, or behind a firewall:

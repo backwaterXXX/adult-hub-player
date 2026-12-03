@@ -192,6 +192,14 @@ data class PlaybackDescriptorDto(
     @SerialName("file_size_bytes") val fileSizeBytes: Long? = null,
     @SerialName("width") val width: Int? = null,
     @SerialName("height") val height: Int? = null,
+    @SerialName("renditions") val renditions: List<PlaybackRenditionDto> = emptyList(),
+    @SerialName("sources") val sources: List<PlaybackSourceDto> = emptyList()
+)
+
+@Serializable
+data class PlaybackSourceDto(
+    val id: String,
+    val label: String,
     @SerialName("renditions") val renditions: List<PlaybackRenditionDto> = emptyList()
 )
 

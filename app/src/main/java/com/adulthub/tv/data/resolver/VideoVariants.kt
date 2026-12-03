@@ -18,7 +18,8 @@ data class VideoVariant(
     /** Reliably known upstream bitrate in bps. Null when the server does not know it. */
     val bitrate: Long?,
     /** Average bitrate derived from file size and duration, in bps. Null when not computable. */
-    val estimatedAverageBitrate: Long?
+    val estimatedAverageBitrate: Long?,
+    val sourceLabel: String? = null
 )
 
 /** Outcome of a variants request. A missing feature never blocks playback. */
@@ -94,6 +95,7 @@ fun buildQualityLabels(variants: List<VideoVariant>): List<String> {
     val decorate = variants.size > 1
     val baseLabels = variants.map { variant ->
         val parts = mutableListOf(variant.qualityBaseLabel())
+        variant.sourceLabel?.let { parts.add(0, it) }
         if (decorate) {
             variant.codec?.let { parts.add(it) }
             formatVariantSize(variant.fileSizeBytes)?.let { parts.add(it) }

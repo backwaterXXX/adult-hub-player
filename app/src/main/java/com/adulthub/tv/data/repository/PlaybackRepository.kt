@@ -90,7 +90,8 @@ open class PlaybackRepository(
             }
 
             val api = clientManager.getApi()
-            val descriptor = api.getPlaybackDescriptor(item.id)
+            val sourceParts = variantId?.takeIf { it.startsWith("source:") }?.split(':', limit = 3)
+            val descriptor = api.getPlaybackDescriptor(item.id, sourceParts?.getOrNull(1))
 
             val durationSec = descriptor.durationSeconds?.toInt()
                 ?: item.runtimeTicks?.div(10_000_000L)?.toInt()
@@ -99,7 +100,7 @@ open class PlaybackRepository(
                 itemDurations[item.id] = durationSec
             }
 
-            val selectedVariantId = variantId?.trim()?.takeIf { it.isNotEmpty() && it != ORIGINAL_VARIANT_ID }
+            val selectedVariantId = (sourceParts?.getOrNull(2) ?: variantId)?.trim()?.takeIf { it.isNotEmpty() && it != ORIGINAL_VARIANT_ID }
             val selectedRendition = descriptor.renditions.firstOrNull { it.id == selectedVariantId }
             val streamPath = selectedRendition?.streamPath ?: descriptor.streamPath
 
@@ -144,7 +145,7 @@ open class PlaybackRepository(
                 container = descriptor.mimeType?.substringAfterLast('/') ?: "mp4",
                 durationMs = descriptor.durationSeconds?.let { (it * 1000).toLong() } ?: item.runtimeTicks?.div(10_000L),
                 resolverVideoId = descriptor.videoId,
-                variantId = selectedVariantId
+                variantId = variantId?.takeIf { sourceParts != null } ?: selectedVariantId
             )
             Result.success(playbackInfo)
         } catch (e: CancellationException) {
@@ -162,7 +163,7 @@ open class PlaybackRepository(
             val api = clientManager.getApiOrNull() ?: return VideoVariantsResult.OriginalOnly
             val descriptor = api.getPlaybackDescriptor(resolverVideoId)
             if (descriptor.renditions.isNotEmpty()) {
-                val variants = descriptor.renditions.map { r ->
+                val automaticVariants = descriptor.renditions.map { r ->
                     VideoVariant(
                         id = r.id,
                         isOriginal = r.isDefault,
@@ -173,12 +174,24 @@ open class PlaybackRepository(
                         fileSizeBytes = r.fileSizeBytes,
                         durationSec = descriptor.durationSeconds,
                         bitrate = null,
-                        estimatedAverageBitrate = null
+                        estimatedAverageBitrate = null,
+                        sourceLabel = "Auto".takeIf { descriptor.sources.size > 1 }
                     )
                 }
-                val alternatives = variants.filterNot { it.isOriginal }
-                if (alternatives.isNotEmpty()) {
-                    VideoVariantsResult.Available(variants)
+                val sourceVariants = if (descriptor.sources.size > 1) descriptor.sources.flatMap { source ->
+                    source.renditions.map { r ->
+                        VideoVariant(
+                            id = r.id, isOriginal = r.isDefault,
+                            width = r.width, height = r.height, codec = null,
+                            mimeType = r.mimeType, fileSizeBytes = r.fileSizeBytes,
+                            durationSec = descriptor.durationSeconds, bitrate = null,
+                            estimatedAverageBitrate = null, sourceLabel = source.label
+                        )
+                    }
+                } else emptyList()
+                val allVariants = automaticVariants + sourceVariants
+                if (allVariants.size > 1) {
+                    VideoVariantsResult.Available(allVariants)
                 } else {
                     VideoVariantsResult.OriginalOnly
                 }
