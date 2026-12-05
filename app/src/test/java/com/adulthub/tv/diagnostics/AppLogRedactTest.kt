@@ -15,7 +15,7 @@ class AppLogRedactTest {
 
     @Test
     fun `tokens are redacted in json form`() {
-        val redacted = AppLog.redact("{\"token\":\"super-secret-value\"}")
+        val redacted = AppLog.redact("""{"token":"super-secret-value"}""")
         assertFalse(redacted.contains("super-secret-value"))
     }
 
