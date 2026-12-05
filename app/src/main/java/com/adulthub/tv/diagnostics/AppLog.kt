@@ -23,20 +23,20 @@ object AppLog {
     private val entries = ArrayDeque<String>(MAX_ENTRIES)
     private val timestampFormatter = DateTimeFormatter.ISO_OFFSET_DATE_TIME.withZone(ZoneOffset.UTC)
 
-    private val urlPattern = Regex("(?i)https?://[^\\s\\\"'<>]+")
-    private val uuidPattern = Regex("(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\b")
+    private val urlPattern = Regex("""(?i)https?://[^\s"'<>]+""")
+    private val uuidPattern = Regex("""(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b""")
 
     // The separator may also be a JSON style colon, optionally quoted.
-    private val secretPattern = Regex("(?i)\\b(token|authorization|password|api[_-]?key)\\b[\\\"']?\\s*[:=]\\s*[\\\"']?[^\\s,;\\\"'}]+")
+    private val secretPattern = Regex("""(?i)\b(token|authorization|password|api[_-]?key)\b["']?\s*[:=]\s*["']?[^\s,;"'}]+""")
 
     // `Authorization: Bearer <credential>` and `Basic <base64>` keep the credential after
     // the space, so this rule runs before [secretPattern]; that rule alone would stop at
     // the scheme and leave the credential in the export.
     private val credentialPattern = Regex(
-        "(?i)\\b(token|authorization|api[_-]?key)\\b[\\\"']?\\s*[:=]\\s*[\\\"']?(?:bearer|basic|digest|negotiate)\\s+[^\\s,;\\\"'}]+"
+        """(?i)\b(token|authorization|api[_-]?key)\b["']?\s*[:=]\s*["']?(?:bearer|basic|digest|negotiate)\s+[^\s,;"'}]+"""
     )
-    private val identifierPattern = Regex("(?i)\\b(item|video|user|session|media[_-]?source)[_-]?id\\b[\\\"']?\\s*[:=]\\s*[\\\"']?[^\\s,;\\\"'}]+")
-    private val titlePattern = Regex("(?i)\\b(title|filename|file[_-]?name)\\b[\\\"']?\\s*[:=]\\s*[^,;\\n]+")
+    private val identifierPattern = Regex("""(?i)\b(item|video|user|session|media[_-]?source)[_-]?id\b["']?\s*[:=]\s*["']?[^\s,;"'}]+""")
+    private val titlePattern = Regex("""(?i)\b(title|filename|file[_-]?name)\b["']?\s*[:=]\s*[^,;\n]+""")
 
     fun d(tag: String, message: String): Int = write(Log.DEBUG, tag, message)
     fun i(tag: String, message: String): Int = write(Log.INFO, tag, message)
