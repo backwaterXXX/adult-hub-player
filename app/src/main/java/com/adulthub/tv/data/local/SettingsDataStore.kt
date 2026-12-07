@@ -17,6 +17,7 @@ import com.adulthub.tv.data.network.ServiceUrl
 import com.adulthub.tv.data.network.ServiceUrlPolicy
 import com.adulthub.tv.data.network.ServiceUrlValidation
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings_prefs")
@@ -62,6 +64,9 @@ open class SettingsDataStore(
         const val DEFAULT_CACHE_LIMIT_MB = 256
         const val DEFAULT_SEEK_STEP_SEC = 15
         const val CURRENT_SCHEMA_VERSION = 1
+
+        /** A synchronous fallback read must never block an OkHttp thread longer than this. */
+        private const val SNAPSHOT_FALLBACK_TIMEOUT_MS = 2_000L
     }
 
     private val encryptedValue = EncryptedPreferenceValue(crypto)
@@ -78,6 +83,15 @@ open class SettingsDataStore(
     private val approvedCleartextOriginsSnapshot = AtomicReference<Set<String>>(emptySet())
     private val resolverBaseUrlSnapshot = AtomicReference(DEFAULT_RESOLVER_URL)
     private val lowRamModeSnapshot = AtomicReference(false)
+
+    /**
+     * The synchronous fallback reads run at most once per process: the collectors in the
+     * application and the explicit snapshot writes in the consent and resolver setters are
+     * the recovery path, so a hanging store cannot tax every request on an OkHttp thread.
+     */
+    private val resolverSnapshotFallbackAttempted = AtomicBoolean(false)
+
+    private val cleartextFallbackAttempted = AtomicBoolean(false)
     private val settingsPreferences = dataStore.data
         .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
 
@@ -294,12 +308,22 @@ open class SettingsDataStore(
     open fun resolverBaseUrlSnapshot(): String {
         val current = resolverBaseUrlSnapshot.get()
         if (current.isNotEmpty()) return current
-        return runCatching {
-            runBlocking {
-                refreshResolverBaseUrlSnapshot()
-                resolverBaseUrlSnapshot.get()
-            }
-        }.getOrDefault(current)
+        // One bounded attempt per process; a second caller that races the first reads the
+        // snapshot the first one refreshed, and once the collectors have run the snapshot is
+        // the source of truth again.
+        val mayReadStore = resolverSnapshotFallbackAttempted.compareAndSet(false, true)
+        return if (!mayReadStore) {
+            current
+        } else {
+            runCatching {
+                runBlocking {
+                    withTimeout(SNAPSHOT_FALLBACK_TIMEOUT_MS) {
+                        refreshResolverBaseUrlSnapshot()
+                        resolverBaseUrlSnapshot.get()
+                    }
+                }
+            }.getOrDefault(current)
+        }
     }
 
     /** Fills [resolverBaseUrlSnapshot] once, before the first image request. */
@@ -377,12 +401,18 @@ open class SettingsDataStore(
             is ServiceUrlValidation.Invalid -> throw IllegalArgumentException(validation.reason)
         }
         if (serviceUrl.usesCleartext && serviceUrl.origin !in approvedCleartextOriginsSnapshot.get()) {
-            val approved = runCatching {
-                runBlocking {
-                    refreshApprovedCleartextOriginsSnapshot()
-                    serviceUrl.origin in approvedCleartextOriginsSnapshot.get()
-                }
-            }.getOrDefault(false)
+            // One bounded attempt per process: the snapshot stays the source of truth, because
+            // approving an origin updates it directly and the collectors keep it in sync with
+            // the persisted policy. A hanging store cannot block OkHttp threads without a limit.
+            val approved = cleartextFallbackAttempted.compareAndSet(false, true) &&
+                runCatching {
+                    runBlocking {
+                        withTimeout(SNAPSHOT_FALLBACK_TIMEOUT_MS) {
+                            refreshApprovedCleartextOriginsSnapshot()
+                            serviceUrl.origin in approvedCleartextOriginsSnapshot.get()
+                        }
+                    }
+                }.getOrDefault(false)
             if (!approved) {
                 throw IllegalStateException("Confirm unencrypted HTTP for this private LAN host before connecting")
             }

@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -103,7 +104,12 @@ class LibraryViewModel(
             randomTab.loadRandom(reset = true)
         }
         viewModelScope.launch {
-            _uiState.collect { state -> savedFilters.save(state) }
+            // Only a change of the persisted filter fields writes the saved state; item
+            // lists and loading flags flow through the uiState without touching it.
+            _uiState
+                .map(savedFilters::signature)
+                .distinctUntilChanged()
+                .collect { savedFilters.save(_uiState.value) }
         }
         settingsDataStore?.let(::observeSettings)
         viewModelScope.launch {

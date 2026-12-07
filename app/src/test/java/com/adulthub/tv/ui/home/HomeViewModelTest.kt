@@ -216,13 +216,15 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun `loadWatchHistory refreshes unplayed records with server progress and skips played ones`() = runTest(testDispatcher) {
+    fun `loadWatchHistory maps fallback records from the local store without server refresh`() = runTest(testDispatcher) {
         val watchHistoryStore = mockk<WatchHistoryStore>(relaxed = true)
         val records = listOf(
             com.adulthub.tv.data.local.WatchHistoryRecord(
                 itemId = "movie-1",
                 title = "Unfinished Movie",
                 watchedAt = 1_000L,
+                runtimeTicks = 1_000_000_000L,
+                progressFraction = 0.45f,
                 isPlayed = false
             ),
             com.adulthub.tv.data.local.WatchHistoryRecord(
@@ -236,13 +238,6 @@ class HomeViewModelTest {
         val api = mockk<com.adulthub.tv.data.api.AdultHubApi>(relaxed = true)
         every { clientManager.getApiOrNull() } returns api
         coEvery { api.getVideos(limit = WatchHistoryStore.MAX_HISTORY_ENTRIES, sort = "last_watched") } throws java.io.IOException()
-        coEvery { api.getWatchProgress("movie-1") } returns com.adulthub.tv.data.api.WatchProgressDto(
-            videoId = "movie-1",
-            positionSeconds = 45,
-            durationSeconds = 100,
-            playedPercentage = 45.0,
-            isPlayed = false
-        )
 
         val viewModel = HomeViewModel(
             libraryRepository = fakeLibraryRepository,
@@ -260,8 +255,10 @@ class HomeViewModelTest {
         assertFalse(viewModel.uiState.value.watchHistorySection.isLoading)
         assertEquals(2, items.size)
         assertEquals(450_000_000L, items.first { it.id == "movie-1" }.playbackPositionTicks)
-        // The played record already carries its own progress; the server is not asked for it.
-        io.mockk.coVerify(exactly = 1) { api.getWatchProgress("movie-1") }
+        assertEquals(true, items.first { it.id == "movie-2" }.isPlayed)
+        // The fallback row shows the progress of the local record; the shared "last_watched"
+        // request above owns the cross-client refresh, so no per-record round-trip is made.
+        io.mockk.coVerify(exactly = 0) { api.getWatchProgress("movie-1") }
         io.mockk.coVerify(exactly = 0) { api.getWatchProgress("movie-2") }
     }
 

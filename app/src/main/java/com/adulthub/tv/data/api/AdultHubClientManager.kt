@@ -7,6 +7,7 @@ import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.network.CleartextOriginInterceptor
 import com.adulthub.tv.data.network.ImageTokenOriginPolicy
+import com.adulthub.tv.diagnostics.AppLog as Log
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,8 @@ import okhttp3.Response
 import okhttp3.Route
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+
+private const val TAG = "AdultHubClientManager"
 
 /**
  * Identifies one sign-in.
@@ -87,7 +90,9 @@ class AdultHubClientManager(
                 UUID.nameUUIDFromBytes("adult-hub-tv:$seed".toByteArray(Charsets.UTF_8)).toString()
             } ?: UUID.randomUUID().toString()
 
-            identityPreferences.edit().putString(DEVICE_ID_KEY, stableId).commit()
+            // Nothing reads the id back from disk in this call, so the write can flush
+            // in the background instead of blocking the thread that first asked for it.
+            identityPreferences.edit().putString(DEVICE_ID_KEY, stableId).apply()
             stableId
         }
     }
@@ -244,6 +249,7 @@ class AdultHubClientManager(
             refreshHttpClient.newCall(refreshRequest).execute()
         } catch (e: Exception) {
             // Transient network/IO error: retain session, do NOT emit rejection
+            Log.w(TAG, "Token refresh request failed (${e.javaClass.simpleName}: ${e.message})")
             return null
         }
         return refreshResponse.use { resp -> replayWithRefreshedTokens(request, latest, resp, sentToken) }

@@ -9,6 +9,7 @@ import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.data.local.SettingsDataStore
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -167,21 +168,16 @@ class AppUpdateRepository(
                 val declaredLength = body.contentLength()
                 require(declaredLength == -1L || declaredLength == manifest.sizeBytes) { "APK size does not match the manifest" }
                 val digest = MessageDigest.getInstance("SHA-256")
-                var total = 0L
-                FileOutputStream(partial).use { output ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            require(total <= manifest.sizeBytes && total <= MAX_APK_BYTES) { "APK is larger than expected" }
-                            digest.update(buffer, 0, count)
-                            output.write(buffer, 0, count)
-                            onProgress(total, manifest.sizeBytes)
+                // The copy loop blocks in the stream, so it runs interruptibly: a cancelled
+                // check stops the transfer instead of running on until the read timeout.
+                val total = runInterruptible(Dispatchers.IO) {
+                    FileOutputStream(partial).use { output ->
+                        val transferred = body.byteStream().use { input ->
+                            copyApkBody(input, output, digest, manifest, onProgress)
                         }
+                        output.fd.sync()
+                        transferred
                     }
-                    output.fd.sync()
                 }
                 require(total == manifest.sizeBytes) { "APK size does not match the manifest" }
                 require(digest.digest().joinToString("") { "%02x".format(it) }.equals(manifest.sha256, true)) {
@@ -195,6 +191,41 @@ class AppUpdateRepository(
             ready.delete()
             throw error
         }
+    }
+
+    /**
+     * Copies the APK body with a size cap, hashing as it goes, and returns the transferred
+     * size. Progress goes out on percentage steps or a 250 ms tick, not on every 8 KB chunk,
+     * so a StateFlow collector does not see thousands of updates per second.
+     */
+    private fun copyApkBody(
+        input: InputStream,
+        output: FileOutputStream,
+        digest: MessageDigest,
+        manifest: UpdateManifest,
+        onProgress: (Long, Long) -> Unit
+    ): Long {
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        val progressStepBytes = (manifest.sizeBytes / 100).coerceAtLeast(1L)
+        var lastProgressBytes = 0L
+        var lastProgressAtMs = System.currentTimeMillis()
+        var total = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= manifest.sizeBytes && total <= MAX_APK_BYTES) { "APK is larger than expected" }
+            digest.update(buffer, 0, count)
+            output.write(buffer, 0, count)
+            if (total - lastProgressBytes >= progressStepBytes ||
+                System.currentTimeMillis() - lastProgressAtMs >= DOWNLOAD_PROGRESS_MIN_INTERVAL_MS
+            ) {
+                lastProgressBytes = total
+                lastProgressAtMs = System.currentTimeMillis()
+                onProgress(total, manifest.sizeBytes)
+            }
+        }
+        return total
     }
 
     private fun validateApk(file: File, manifest: UpdateManifest) {
@@ -280,6 +311,7 @@ class AppUpdateRepository(
         private const val MAX_MANIFEST_BYTES = 64 * 1024L
         private const val MIN_FREE_SPACE_BYTES = 32L * 1024 * 1024
         private const val MAX_REDIRECTS = 5
+        private const val DOWNLOAD_PROGRESS_MIN_INTERVAL_MS = 250L
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
     }
 }

@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -65,11 +66,17 @@ class AdultHubTvApp :
         // otherwise block every OkHttp thread that races the background refresh at startup.
         runCatching {
             runBlocking {
-                settingsDataStore.refreshApprovedCleartextOriginsSnapshot()
-                settingsDataStore.refreshResolverBaseUrlSnapshot()
+                // The three reads each wait on DataStore I/O, so they overlap instead of
+                // queueing one behind the other: the startup block lasts the slowest read,
+                // not the sum of all three.
+                val cleartextOrigins = async { settingsDataStore.refreshApprovedCleartextOriginsSnapshot() }
+                val resolverUrl = async { settingsDataStore.refreshResolverBaseUrlSnapshot() }
                 // The image loader reads the limit when it is created, which happens
                 // before the collectors below run: a saved "off" has to be known now.
-                imageCacheLimitMb.set(settingsDataStore.cacheLimitMb.first())
+                val cacheLimit = async { imageCacheLimitMb.set(settingsDataStore.cacheLimitMb.first()) }
+                cleartextOrigins.await()
+                resolverUrl.await()
+                cacheLimit.await()
             }
         }
 

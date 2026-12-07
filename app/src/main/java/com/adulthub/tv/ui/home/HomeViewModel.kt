@@ -176,35 +176,11 @@ class HomeViewModel(
                 return@launch
             }
             val records = watchHistoryStore?.history?.firstOrNull().orEmpty()
-            val validRecords = records.filter { it.itemId.isNotBlank() }
-            // The per-record progress refresh runs with bounded parallelism (like the category
-            // rows) instead of one call after another, so a full history does not serialize
-            // dozens of round-trips behind the home screen.
-            val semaphore = Semaphore(4)
-            val items = coroutineScope {
-                validRecords.map { record ->
-                    async {
-                        semaphore.withPermit {
-                            // A record the store already knows as played carries its own
-                            // progress; the server refresh cannot add anything to it.
-                            if (api == null || record.isPlayed) {
-                                record.toTvItem()
-                            } else {
-                                var item = record.toTvItem()
-                                val serverProgress = runCatching { api.getWatchProgress(record.itemId) }.getOrNull()
-                                if (serverProgress != null) {
-                                    item = item.copy(
-                                        playbackPositionTicks = serverProgress.positionSeconds * 10_000_000L,
-                                        isPlayed = serverProgress.isPlayed,
-                                        playedPercentage = serverProgress.playedPercentage
-                                    )
-                                }
-                                item
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
+            // The local record already carries every field the row shows (position from
+            // progressFraction, played flag, poster, runtime), so it maps without a
+            // per-record server round-trip. Syncing progress made by other clients is the
+            // job of the shared "last_watched" request above.
+            val items = records.filter { it.itemId.isNotBlank() }.map { it.toTvItem() }
             val filtered = filterExcluded(items).distinctBy { it.id }
             _uiState.update { it.copy(watchHistorySection = SectionState(items = filtered, isLoading = false)) }
         }

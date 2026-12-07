@@ -34,6 +34,28 @@ internal class LibrarySavedFilters(private val savedStateHandle: SavedStateHandl
     }
 
     /**
+     * The persisted filter fields as one equatable value, so a save runs only when one of
+     * them changed: item lists and loading flags flow through the uiState without writing
+     * the saved state on every emission.
+     */
+    fun signature(state: LibraryUiState): SavedFilterSignature = SavedFilterSignature(
+        selectedTab = state.selectedTab,
+        sortBy = state.allState.sortBy,
+        sortOrder = state.allState.sortOrder,
+        favoritesOnly = state.allState.favoritesOnly,
+        unwatchedOnly = state.allState.unwatchedOnly,
+        quality = state.allState.quality,
+        durationFilter = state.allState.durationFilter,
+        selectedGenre = state.allState.selectedGenre,
+        selectedStudio = state.allState.selectedStudio,
+        selectedPerformer = state.allState.selectedPerformer,
+        actorLetter = state.actorsState.selectedLetter,
+        onlyWithPhoto = state.actorsState.onlyWithPhoto,
+        channelDurationFilter = state.channelsState.durationFilter,
+        hiddenChannelIds = state.channelsState.hiddenChannelIds
+    )
+
+    /**
      * Returns [current] with every filter that has a saved value replaced by that value.
      */
     fun restore(current: LibraryUiState): LibraryUiState {
@@ -102,3 +124,21 @@ internal class LibrarySavedFilters(private val savedStateHandle: SavedStateHandl
         const val KEY_HIDDEN_CHANNELS = "library_hidden_channels"
     }
 }
+
+/** Equatable projection of the persisted library filters; see [LibrarySavedFilters.signature]. */
+internal data class SavedFilterSignature(
+    val selectedTab: LibraryTab,
+    val sortBy: String,
+    val sortOrder: SortOrder,
+    val favoritesOnly: Boolean,
+    val unwatchedOnly: Boolean,
+    val quality: QualityTier,
+    val durationFilter: DurationFilter,
+    val selectedGenre: TvCategory?,
+    val selectedStudio: TvStudio?,
+    val selectedPerformer: TvPerson?,
+    val actorLetter: Char?,
+    val onlyWithPhoto: Boolean,
+    val channelDurationFilter: DurationFilter,
+    val hiddenChannelIds: Set<String>
+)

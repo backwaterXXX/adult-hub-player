@@ -41,6 +41,32 @@ class PhashCoordinator(
     private val context: Context
 ) {
     private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Last (state, errorCode) written to the job store per task. A poll that changes neither
+     * skips the write, so an active task stops touching the disk on every status request.
+     */
+    private val persistedJobStates = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String?>>()
+
+    private fun persistedStateKey(accountKey: String?, videoId: String) = "${accountKey.orEmpty()}|$videoId"
+
+    /** Saves the polled record only when its state or error code changed since the last write. */
+    private suspend fun persistIfChanged(record: StoredPhashJob, accountKey: String?, state: String, errorCode: String?) {
+        val stateKey = persistedStateKey(accountKey, record.videoId)
+        val lastPersisted = persistedJobStates[stateKey]
+        val stateChanged = lastPersisted == null ||
+            lastPersisted.first != state ||
+            lastPersisted.second != errorCode
+        if (stateChanged) {
+            jobStore.save(record, accountKey)
+            persistedJobStates[stateKey] = state to errorCode
+        }
+    }
+
+    /** Drops the remembered state of a task that ended, so the map cannot outgrow its tasks. */
+    private fun forgetPersistedState(accountKey: String?, videoId: String) {
+        persistedJobStates.remove(persistedStateKey(accountKey, videoId))
+    }
     private val _jobStatuses = MutableStateFlow<Map<String, PhashUiStatus>>(emptyMap())
     val jobStatuses: StateFlow<Map<String, PhashUiStatus>> = _jobStatuses.asStateFlow()
     private val timeoutMessage: String
@@ -257,6 +283,8 @@ class PhashCoordinator(
             jobStore.save(record.copy(state = "done", errorCode = null), accountKey)
             setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
         } else if (state in ACTIVE_STATES || state.isBlank()) {
+            // The poll below compares against what this save persisted.
+            persistedJobStates[persistedStateKey(accountKey, videoId)] = record.state to record.errorCode
             poll(videoId, jobId, owner, resolverUrl, token, startedAt, durationUs)
         }
     }
@@ -285,6 +313,7 @@ class PhashCoordinator(
                     ),
                     accountKey
                 )
+                forgetPersistedState(accountKey, videoId)
             } else {
                 jobStore.remove(videoId, accountKey)
             }
@@ -381,14 +410,16 @@ class PhashCoordinator(
                 durationUs = durationUs,
                 startedAt = startedAtMs
             )
-            jobStore.save(record, accountKey)
+            persistIfChanged(record, accountKey, state, job.errorCode)
             when (state) {
                 in SUCCESS_STATES -> {
+                    forgetPersistedState(accountKey, videoId)
                     setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
                     null
                 }
 
                 "failed", "cancelled" -> {
+                    forgetPersistedState(accountKey, videoId)
                     setStatus(videoId, statusFor(record))
                     null
                 }
@@ -399,6 +430,7 @@ class PhashCoordinator(
                 }
 
                 else -> {
+                    forgetPersistedState(accountKey, videoId)
                     setStatus(
                         videoId,
                         PhashUiStatus(
@@ -465,6 +497,7 @@ class PhashCoordinator(
             accountKey
         )
         setStatus(videoId, PhashUiStatus(timeoutMessage, terminal = true))
+        forgetPersistedState(accountKey, videoId)
         Log.i(PHASH_TAG, "the task used up its polling budget")
     }
 
