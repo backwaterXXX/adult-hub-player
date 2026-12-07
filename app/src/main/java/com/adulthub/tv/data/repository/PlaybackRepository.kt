@@ -15,13 +15,13 @@ import com.adulthub.tv.data.resolver.VideoVariant
 import com.adulthub.tv.data.resolver.VideoVariantsResult
 import com.adulthub.tv.data.resolver.classifyVariantsError
 import com.adulthub.tv.diagnostics.AppLog as Log
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
 private const val PLAYBACK_TAG = "PlaybackRepository"
+private const val PLAYBACK_CACHE_LIMIT = 2048
 
 private suspend inline fun <T> capturePlaybackResult(crossinline block: suspend () -> T): Result<T> = try {
     Result.success(block())
@@ -43,8 +43,10 @@ open class PlaybackRepository(
     private val clientManager: AdultHubClientManager,
     private val settingsDataStore: SettingsDataStore
 ) {
-    private val itemDurations = ConcurrentHashMap<String, Int>()
-    private val itemPlayedStatus = ConcurrentHashMap<String, Boolean>()
+    // Bounded per-session caches: long-lived processes keep flat memory while
+    // recent playback items stay warm. Invalidate drops them on account change.
+    private val itemDurations = BoundedLruCache<String, Int>(PLAYBACK_CACHE_LIMIT)
+    private val itemPlayedStatus = BoundedLruCache<String, Boolean>(PLAYBACK_CACHE_LIMIT)
 
     /**
      * Drops the per-account playback caches. Durations and played flags belong to one
