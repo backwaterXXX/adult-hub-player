@@ -100,7 +100,11 @@ class AppUpdateRepository(
                 throw error
             }
             apk.parentFile?.listFiles()?.forEach { file ->
-                if (file.name != apk.name && file.name.matches(VERSIONED_APK_NAME)) file.delete()
+                if (file.name != apk.name &&
+                    (file.name.matches(VERSIONED_APK_NAME) || file.name.matches(VERSIONED_APK_PART_NAME))
+                ) {
+                    file.delete()
+                }
             }
             UpdateCheckResult.UpdateReady(AvailableUpdate(manifest, apk))
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -139,7 +143,10 @@ class AppUpdateRepository(
             throw error
         } catch (_: Exception) {
             manifestFile.delete()
-            manifest?.versionCode?.let { File(dir, "update-$it.apk").delete() }
+            manifest?.versionCode?.let {
+                File(dir, "update-$it.apk").delete()
+                File(dir, "update-$it.apk.part").delete()
+            }
             null
         }
     }
@@ -156,73 +163,126 @@ class AppUpdateRepository(
         val updatesDir = File(context.filesDir, "updates").apply { mkdirs() }
         val freeBytes = StatFs(context.filesDir.path).availableBytes
         require(freeBytes >= manifest.sizeBytes * 2 + MIN_FREE_SPACE_BYTES) { "Not enough free storage for the update and installation" }
-        val partial = File(updatesDir, "update.apk.part")
+        val partial = apkPartFile(updatesDir, manifest.versionCode)
         val ready = File(updatesDir, "update-${manifest.versionCode}.apk")
-        partial.delete()
+        // Leftovers from other releases are dead weight; only this release's
+        // partial survives, so a broken transfer resumes instead of restarting.
+        updatesDir.listFiles()?.forEach { file ->
+            if (file.name != partial.name && VERSIONED_APK_PART_NAME.matches(file.name)) file.delete()
+        }
 
         try {
-            val response = request(url, OCTET_STREAM)
+            val (appendFrom, response) = openApkResponse(url, manifest, partial)
             response.use { result ->
-                require(result.code == 200) { "APK download returned HTTP ${result.code}" }
                 val body = requireNotNull(result.body) { "APK response is empty" }
                 val declaredLength = body.contentLength()
-                require(declaredLength == -1L || declaredLength == manifest.sizeBytes) { "APK size does not match the manifest" }
+                val expectedLength = manifest.sizeBytes - appendFrom
+                require(declaredLength == -1L || declaredLength == expectedLength) { "APK size does not match the manifest" }
                 val digest = MessageDigest.getInstance("SHA-256")
+                if (appendFrom > 0) hashFileInto(partial, digest)
                 // The copy loop blocks in the stream, so it runs interruptibly: a cancelled
                 // check stops the transfer instead of running on until the read timeout.
                 val total = runInterruptible(Dispatchers.IO) {
-                    FileOutputStream(partial).use { output ->
+                    FileOutputStream(partial, appendFrom > 0).use { output ->
                         val transferred = body.byteStream().use { input ->
-                            copyApkBody(input, output, digest, manifest, onProgress)
+                            copyApkBody(input, output, digest, manifest, onProgress, already = appendFrom)
                         }
                         output.fd.sync()
-                        transferred
+                        appendFrom + transferred
                     }
                 }
                 require(total == manifest.sizeBytes) { "APK size does not match the manifest" }
-                require(digest.digest().joinToString("") { "%02x".format(it) }.equals(manifest.sha256, true)) {
+                require(digestHex(digest).equals(manifest.sha256, true)) {
                     "APK checksum does not match the manifest"
                 }
             }
             check(partial.renameTo(ready)) { "Could not finalize the downloaded APK" }
             return ready
-        } catch (error: Exception) {
+        } catch (error: ApkCorruptException) {
+            // Integrity violations discard the partial; transport failures and
+            // cancellation keep it so the next attempt resumes the transfer.
             partial.delete()
-            ready.delete()
             throw error
+        }
+    }
+
+    /**
+     * Opens the APK transfer, resuming a leftover partial via a byte-range request.
+     * Returns the offset the caller must append from together with the open
+     * response. A server that ignores the range (or rejects it with 416) is
+     * answered with one clean restart from zero.
+     */
+    private suspend fun openApkResponse(url: String, manifest: UpdateManifest, partial: File): Pair<Long, okhttp3.Response> {
+        var resumeFrom = if (partial.isFile) partial.length() else 0L
+        if (resumeFrom >= manifest.sizeBytes) {
+            // A partial at least as large as the declared APK is not a valid
+            // prefix (complete transfers are renamed away); start over.
+            partial.delete()
+            resumeFrom = 0L
+        }
+        while (true) {
+            val response = request(url, OCTET_STREAM, rangeStart = resumeFrom.takeIf { it > 0L })
+            if (response.code == 416 && resumeFrom > 0L) {
+                response.close()
+                partial.delete()
+                resumeFrom = 0L
+                continue
+            }
+            val appendFrom = when {
+                response.code == 206 && resumeFrom > 0L -> {
+                    val (start, total) = parseContentRange(response.header("Content-Range"))
+                        ?: throw IllegalArgumentException("APK resume response has no Content-Range")
+                    require(start == resumeFrom) { "APK resume started at the wrong offset" }
+                    require(total == manifest.sizeBytes) { "APK size does not match the manifest" }
+                    resumeFrom
+                }
+
+                response.code == 200 -> {
+                    if (resumeFrom > 0L) partial.delete()
+                    0L
+                }
+
+                else -> throw IllegalArgumentException("APK download returned HTTP ${response.code}")
+            }
+            return appendFrom to response
         }
     }
 
     /**
      * Copies the APK body with a size cap, hashing as it goes, and returns the transferred
      * size. Progress goes out on percentage steps or a 250 ms tick, not on every 8 KB chunk,
-     * so a StateFlow collector does not see thousands of updates per second.
+     * so a StateFlow collector does not see thousands of updates per second. ``already``
+     * is the resumed prefix already on disk and hashed; caps and progress account for it.
      */
     private fun copyApkBody(
         input: InputStream,
         output: FileOutputStream,
         digest: MessageDigest,
         manifest: UpdateManifest,
-        onProgress: (Long, Long) -> Unit
+        onProgress: (Long, Long) -> Unit,
+        already: Long = 0L
     ): Long {
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         val progressStepBytes = (manifest.sizeBytes / 100).coerceAtLeast(1L)
-        var lastProgressBytes = 0L
+        var lastProgressBytes = already
         var lastProgressAtMs = System.currentTimeMillis()
         var total = 0L
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
             total += count
-            require(total <= manifest.sizeBytes && total <= MAX_APK_BYTES) { "APK is larger than expected" }
+            val combined = already + total
+            if (combined > manifest.sizeBytes || combined > MAX_APK_BYTES) {
+                throw ApkCorruptException("APK is larger than expected")
+            }
             digest.update(buffer, 0, count)
             output.write(buffer, 0, count)
-            if (total - lastProgressBytes >= progressStepBytes ||
+            if (combined - lastProgressBytes >= progressStepBytes ||
                 System.currentTimeMillis() - lastProgressAtMs >= DOWNLOAD_PROGRESS_MIN_INTERVAL_MS
             ) {
-                lastProgressBytes = total
+                lastProgressBytes = combined
                 lastProgressAtMs = System.currentTimeMillis()
-                onProgress(total, manifest.sizeBytes)
+                onProgress(combined, manifest.sizeBytes)
             }
         }
         return total
@@ -272,7 +332,7 @@ class AppUpdateRepository(
         }
     }
 
-    private suspend fun request(initialUrl: String, accept: String): okhttp3.Response {
+    private suspend fun request(initialUrl: String, accept: String, rangeStart: Long? = null): okhttp3.Response {
         var current = initialUrl
         for (redirectCount in 0..MAX_REDIRECTS) {
             val uri = URI(current)
@@ -283,6 +343,9 @@ class AppUpdateRepository(
                 .header("Accept", accept)
                 .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
                 .header("User-Agent", "AdultHubTV/${BuildConfig.VERSION_NAME}")
+            if (rangeStart != null && rangeStart > 0L) {
+                builder.header("Range", "bytes=$rangeStart-")
+            }
             val response = runInterruptible(Dispatchers.IO) { httpClient.newCall(builder.build()).execute() }
             if (response.code !in REDIRECT_CODES) return response
             val location = response.header("Location")
@@ -306,6 +369,7 @@ class AppUpdateRepository(
         private const val GITHUB_JSON = "application/vnd.github+json"
         private const val OCTET_STREAM = "application/octet-stream"
         private val VERSIONED_APK_NAME = Regex("update-[0-9]+[.]apk")
+        internal val VERSIONED_APK_PART_NAME = Regex("update-[0-9]+[.]apk[.]part")
         private const val MANIFEST_FILE_NAME = "update-manifest.json"
         private const val MAX_RELEASE_BYTES = 1024 * 1024L
         private const val MAX_MANIFEST_BYTES = 64 * 1024L
@@ -313,8 +377,48 @@ class AppUpdateRepository(
         private const val MAX_REDIRECTS = 5
         private const val DOWNLOAD_PROGRESS_MIN_INTERVAL_MS = 250L
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+
+        /** The partial transfer file of one release, kept across failures for resume. */
+        internal fun apkPartFile(updatesDir: File, versionCode: Long): File = File(updatesDir, "update-$versionCode.apk.part")
     }
 }
+
+/** Raised when the partial APK no longer matches the manifest; the partial is deleted. */
+private class ApkCorruptException(message: String) : IllegalArgumentException(message)
+
+/** Feeds an existing file through the digest so a resumed transfer hashes the whole APK. */
+internal fun hashFileInto(file: File, digest: MessageDigest) {
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+}
+
+/** The digest result as a lower case hex string. */
+internal fun digestHex(digest: MessageDigest): String = digest.digest().joinToString("") { "%02x".format(it) }
+
+/**
+ * Parses a `Content-Range` header such as `bytes 100-199/1200` into its
+ * (start, total) pair. Returns null for missing, unsatisfied, or malformed
+ * ranges; the end offset must lie inside the declared total.
+ */
+internal fun parseContentRange(contentRange: String?): Pair<Long, Long>? {
+    val match = contentRange?.trim()?.let { CONTENT_RANGE_HEADER.find(it) }
+    val start = match?.groupValues?.get(1)?.toLongOrNull()
+    val end = match?.groupValues?.get(2)?.toLongOrNull()
+    val total = match?.groupValues?.get(3)?.toLongOrNull()
+    return if (start != null && end != null && total != null && end in start until total) {
+        start to total
+    } else {
+        null
+    }
+}
+
+private val CONTENT_RANGE_HEADER = Regex("(?i)^bytes[ \\t]+([0-9]+)-([0-9]+)/([0-9]+)$")
 
 /**
  * Validates an update manifest without touching the Android framework, so that the rules can

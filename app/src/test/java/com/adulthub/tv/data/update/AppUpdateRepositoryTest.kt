@@ -4,6 +4,7 @@ import java.io.File
 import java.security.MessageDigest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,5 +116,51 @@ class AppUpdateRepositoryTest {
             resolveRedirectTarget("https://api.github.com/repos/owner/repo", "http://evil.example.com/apk")
         }.exceptionOrNull()
         assertTrue(error is IllegalArgumentException)
+    }
+
+    @Test
+    fun `content range header parses into start and total`() {
+        assertEquals(100L to 1200L, parseContentRange("bytes 100-1199/1200"))
+        assertEquals(0L to 12L, parseContentRange("BYTES 0-11/12"))
+    }
+
+    @Test
+    fun `unsatisfied or malformed content ranges are rejected`() {
+        assertNull(parseContentRange(null))
+        assertNull(parseContentRange(""))
+        assertNull(parseContentRange("bytes */1200"))
+        assertNull(parseContentRange("bytes 100-/1200"))
+        assertNull(parseContentRange("bytes 100-99/1200"))
+        assertNull(parseContentRange("bytes 0-12/12"))
+        assertNull(parseContentRange("items 0-11/12"))
+    }
+
+    @Test
+    fun `partial file name is versioned so stale releases cannot resume`() {
+        val dir = File("/tmp")
+        assertEquals("update-71.apk.part", AppUpdateRepository.apkPartFile(dir, 71L).name)
+        assertTrue(AppUpdateRepository.VERSIONED_APK_PART_NAME.matches("update-71.apk.part"))
+        assertFalse(AppUpdateRepository.VERSIONED_APK_PART_NAME.matches("update.apk.part"))
+        assertFalse(AppUpdateRepository.VERSIONED_APK_PART_NAME.matches("update-71.apk"))
+    }
+
+    @Test
+    fun `resumed transfer hashes prefix and suffix into one digest`() {
+        val prefix = File.createTempFile("update", ".part")
+        val suffix = File.createTempFile("update", ".more")
+        try {
+            prefix.writeBytes("adult-hub-".toByteArray())
+            suffix.writeBytes("resume".toByteArray())
+            val digest = MessageDigest.getInstance("SHA-256")
+            hashFileInto(prefix, digest)
+            digest.update(suffix.readBytes())
+            val expected = MessageDigest.getInstance("SHA-256")
+                .digest("adult-hub-resume".toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            assertEquals(expected, digestHex(digest))
+        } finally {
+            prefix.delete()
+            suffix.delete()
+        }
     }
 }
