@@ -268,6 +268,7 @@ class PlayerManager(
                 bufferProfile.playbackStartMs,
                 bufferProfile.rebufferMs
             )
+            .setBackBuffer(bufferProfile.backBufferMs, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 

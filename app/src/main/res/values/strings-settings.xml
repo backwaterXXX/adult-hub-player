@@ -36,7 +36,7 @@
 
     <!-- Network buffer profile -->
     <string name="settings_buffer_title">Network buffer profile</string>
-    <string name="settings_buffer_desc">Configure ExoPlayer buffer thresholds for playback stability vs initial start latency. Standard is recommended for most networks.</string>
+    <string name="settings_buffer_desc">Configure ExoPlayer buffer thresholds for playback stability vs initial start latency. Each profile also retains a back buffer, so quick rewinds resume instantly without refetching. Standard is recommended for most networks.</string>
     <string name="settings_buffer_range">%1$ds minimum · %2$ds maximum</string>
     <string name="settings_buffer_fast">Fast start (5s / 20s)</string>
     <string name="settings_buffer_standard">Standard (15s / 50s)</string>
