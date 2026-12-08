@@ -115,4 +115,54 @@ class PlaybackPrewarmControllerTest {
 
         assertEquals(listOf("web-123"), recorder.requested)
     }
+
+    @Test
+    fun `an activated item fires the prewarm without the debounce`() = runTest(dispatcher) {
+        val recorder = RecordingPrewarm()
+        val controller = controller(recorder)
+
+        controller.onItemActivated(movie("-100:5:6", telegramId = true))
+        advanceUntilIdle()
+
+        assertEquals(listOf("telegram:-100:5:6"), recorder.requested)
+    }
+
+    @Test
+    fun `activation cancels a pending focus prewarm of another card`() = runTest(dispatcher) {
+        val recorder = RecordingPrewarm()
+        val controller = controller(recorder)
+
+        controller.onItemFocused(movie("-100:1:2", telegramId = true))
+        advanceTimeBy(100)
+        controller.onItemActivated(movie("-100:3:4", telegramId = true))
+        advanceUntilIdle()
+
+        assertEquals(listOf("telegram:-100:3:4"), recorder.requested)
+    }
+
+    @Test
+    fun `activation inside the dedup window stays free`() = runTest(dispatcher) {
+        val recorder = RecordingPrewarm()
+        var now = 0L
+        val controller = controller(recorder) { now }
+
+        controller.onItemActivated(movie("-100:5:6", telegramId = true))
+        advanceUntilIdle()
+        now += 10_000
+        controller.onItemActivated(movie("-100:5:6", telegramId = true))
+        advanceUntilIdle()
+
+        assertEquals(1, recorder.requested.size)
+    }
+
+    @Test
+    fun `activation skips non telegram items`() = runTest(dispatcher) {
+        val recorder = RecordingPrewarm()
+        val controller = controller(recorder)
+
+        controller.onItemActivated(movie("plain-library-id"))
+        advanceUntilIdle()
+
+        assertEquals(0, recorder.requested.size)
+    }
 }

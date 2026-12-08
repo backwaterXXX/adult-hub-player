@@ -55,14 +55,19 @@ fun MovieCard(
     // Read from the app root instead of collecting the DataStore once per composed card.
     val lowRamMode = LocalLowRamMode.current
     val onMovieFocused = LocalPlaybackPrewarm.current
+    val onMovieActivated = LocalPlaybackActivatePrewarm.current
 
     Card(
-        onClick = onClick,
+        onClick = {
+            // The click is the one signal that always fires: ancestor focus
+            // events do not reach this modifier on tv-material3 cards, so the
+            // click-time hint is what actually warms the stream before the
+            // player fetches it.
+            onMovieActivated(item)
+            onClick()
+        },
         modifier = modifier
             .then(if (cardWidth == null) Modifier.fillMaxWidth() else Modifier.width(cardWidth))
-            // The Card's focusable node sits INSIDE the component (the focused
-            // scale proves it), so an ancestor only ever sees subtree focus -
-            // `isFocused` would never fire here.
             .onFocusChanged { if (it.hasFocus) onMovieFocused(item) }
             .graphicsLayer { clip = false },
         shape = CardDefaults.shape(RoundedCornerShape(10.dp)),

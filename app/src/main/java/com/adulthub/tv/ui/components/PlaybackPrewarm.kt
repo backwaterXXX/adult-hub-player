@@ -15,6 +15,14 @@ import kotlinx.coroutines.launch
  */
 val LocalPlaybackPrewarm = compositionLocalOf<(TvItem) -> Unit> { {} }
 
+/**
+ * Reports that a movie card was activated (clicked): the user is on the way
+ * into the player, so the prewarm must leave immediately, without the focus
+ * debounce. tv-material3 cards do not propagate focus events to ancestor
+ * modifiers reliably, so this click-time hint is the dependable path.
+ */
+val LocalPlaybackActivatePrewarm = compositionLocalOf<(TvItem) -> Unit> { {} }
+
 /** How long a focus has to settle before the prewarm request fires. */
 private const val FOCUS_DEBOUNCE_MS = 500L
 
@@ -54,6 +62,23 @@ class PlaybackPrewarmController(
             recent[item.id] = clock()
             // The prewarm lambda never throws: a hint is silent, playback
             // reports the real failures.
+            prewarm(item.id)
+        }
+    }
+
+    /**
+     * Activation (a click) means the player opens within moments: skip the
+     * focus debounce and send the hint now. The dedup window still applies,
+     * so a click on a just-warmed item stays free.
+     */
+    fun onItemActivated(item: TvItem) {
+        if (item.providerVideoId == null && !item.id.startsWith("telegram:")) return
+        val now = clock()
+        val lastAt = recent[item.id]
+        if (lastAt != null && now - lastAt < dedupWindowMs) return
+        recent[item.id] = now
+        pending?.cancel()
+        pending = scope.launch {
             prewarm(item.id)
         }
     }

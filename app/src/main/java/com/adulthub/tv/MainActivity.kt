@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.ui.components.LocalNetworkPermissionHost
+import com.adulthub.tv.ui.components.LocalPlaybackActivatePrewarm
 import com.adulthub.tv.ui.components.LocalPlaybackPrewarm
 import com.adulthub.tv.ui.components.PlaybackPrewarmController
 import com.adulthub.tv.ui.navigation.AppNavigation
@@ -30,7 +31,12 @@ class MainActivity : ComponentActivity() {
             val prewarmController = remember { GlobalContext.get().get<PlaybackPrewarmController>() }
             val prewarm: (com.adulthub.tv.data.model.TvItem) -> Unit =
                 remember(prewarmController) { { item -> prewarmController.onItemFocused(item) } }
-            CompositionLocalProvider(LocalPlaybackPrewarm provides prewarm) {
+            val activatePrewarm: (com.adulthub.tv.data.model.TvItem) -> Unit =
+                remember(prewarmController) { { item -> prewarmController.onItemActivated(item) } }
+            CompositionLocalProvider(
+                LocalPlaybackPrewarm provides prewarm,
+                LocalPlaybackActivatePrewarm provides activatePrewarm
+            ) {
                 LocalNetworkPermissionHost(autoPrompt = true, touchUi = BuildConfig.FLAVOR == "mobile") {
                     if (BuildConfig.FLAVOR == "mobile") {
                         AdultHubMobileTheme {

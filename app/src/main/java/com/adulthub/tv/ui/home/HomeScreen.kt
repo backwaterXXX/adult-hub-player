@@ -188,7 +188,15 @@ fun HomeScreen(
                                     MovieCard(
                                         item = item,
                                         imageUrl = viewModel.getItemImageUrl(item),
-                                        onClick = { viewModel.onMovieClicked(item) },
+                                        onClick = {
+                                            // Focus events do not reach card
+                                            // ancestors on tv-material3, so the
+                                            // restore target is recorded here,
+                                            // at the one moment that always
+                                            // happens: the click itself.
+                                            historyFocusedItemId = item.id
+                                            viewModel.onMovieClicked(item)
+                                        },
                                         modifier = Modifier.focusRequester(requester)
                                     )
                                 }
