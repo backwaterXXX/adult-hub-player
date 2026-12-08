@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -54,21 +53,17 @@ fun MovieCard(
 ) {
     // Read from the app root instead of collecting the DataStore once per composed card.
     val lowRamMode = LocalLowRamMode.current
-    val onMovieFocused = LocalPlaybackPrewarm.current
     val onMovieActivated = LocalPlaybackActivatePrewarm.current
 
     Card(
         onClick = {
-            // The click is the one signal that always fires: ancestor focus
-            // events do not reach this modifier on tv-material3 cards, so the
-            // click-time hint is what actually warms the stream before the
-            // player fetches it.
+            // tv-material3 cards do not propagate focus events to ancestor
+            // modifiers, so the click is the dependable prewarm signal.
             onMovieActivated(item)
             onClick()
         },
         modifier = modifier
             .then(if (cardWidth == null) Modifier.fillMaxWidth() else Modifier.width(cardWidth))
-            .onFocusChanged { if (it.hasFocus) onMovieFocused(item) }
             .graphicsLayer { clip = false },
         shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
         scale = CardDefaults.scale(scale = 1f, focusedScale = if (lowRamMode) 1f else 1.06f),

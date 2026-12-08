@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +42,6 @@ import androidx.tv.material3.Text
 import com.adulthub.tv.R
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPerson
-import com.adulthub.tv.ui.components.LocalPlaybackPrewarm
 import com.adulthub.tv.ui.components.MovieCard
 import com.adulthub.tv.ui.components.PersonCard
 import com.adulthub.tv.ui.components.SectionRow
@@ -82,7 +80,6 @@ fun HomeScreen(
     // return-time reload settles.
     val historyRowState = rememberLazyListState()
     val historyCardRequesters = remember { mutableMapOf<String, FocusRequester>() }
-    val rootMovieFocused = LocalPlaybackPrewarm.current
     var historyFocusedItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingHistoryFocusRestore by remember { mutableStateOf(false) }
 
@@ -166,40 +163,33 @@ fun HomeScreen(
                         emptyMessage = "",
                         onRetry = viewModel::loadWatchHistory
                     ) {
-                        CompositionLocalProvider(
-                            LocalPlaybackPrewarm provides { item ->
-                                historyFocusedItemId = item.id
-                                rootMovieFocused(item)
-                            }
+                        LazyRow(
+                            state = historyRowState,
+                            modifier = Modifier.focusRestorer(),
+                            contentPadding = PaddingValues(horizontal = 48.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            LazyRow(
-                                state = historyRowState,
-                                modifier = Modifier.focusRestorer(),
-                                contentPadding = PaddingValues(horizontal = 48.dp),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                items(
-                                    items = state.watchHistorySection.items,
-                                    key = { "history_${it.id}" }
-                                ) { item ->
-                                    val requester = remember(item.id) {
-                                        historyCardRequesters.getOrPut(item.id) { FocusRequester() }
-                                    }
-                                    MovieCard(
-                                        item = item,
-                                        imageUrl = viewModel.getItemImageUrl(item),
-                                        onClick = {
-                                            // Focus events do not reach card
-                                            // ancestors on tv-material3, so the
-                                            // restore target is recorded here,
-                                            // at the one moment that always
-                                            // happens: the click itself.
-                                            historyFocusedItemId = item.id
-                                            viewModel.onMovieClicked(item)
-                                        },
-                                        modifier = Modifier.focusRequester(requester)
-                                    )
+                            items(
+                                items = state.watchHistorySection.items,
+                                key = { "history_${it.id}" }
+                            ) { item ->
+                                val requester = remember(item.id) {
+                                    historyCardRequesters.getOrPut(item.id) { FocusRequester() }
                                 }
+                                MovieCard(
+                                    item = item,
+                                    imageUrl = viewModel.getItemImageUrl(item),
+                                    onClick = {
+                                        // Focus events do not reach card
+                                        // ancestors on tv-material3, so the
+                                        // restore target is recorded here,
+                                        // at the one moment that always
+                                        // happens: the click itself.
+                                        historyFocusedItemId = item.id
+                                        viewModel.onMovieClicked(item)
+                                    },
+                                    modifier = Modifier.focusRequester(requester)
+                                )
                             }
                         }
                     }
