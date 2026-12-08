@@ -70,16 +70,25 @@ class PlaybackPrewarmController(
      * Activation (a click) means the player opens within moments: skip the
      * focus debounce and send the hint now. The dedup window still applies,
      * so a click on a just-warmed item stays free.
+     *
+     * DIAGNOSTIC BUILD: returns what happened ("sent"/"skipped:...") so the
+     * on-screen toast can show where the hint dies; revert with the toasts.
      */
-    fun onItemActivated(item: TvItem) {
-        if (item.providerVideoId == null && !item.id.startsWith("telegram:")) return
+    @Suppress("ReturnCount")
+    fun onItemActivated(item: TvItem): String {
+        if (item.providerVideoId == null && !item.id.startsWith("telegram:")) {
+            return "skipped:filtered"
+        }
         val now = clock()
         val lastAt = recent[item.id]
-        if (lastAt != null && now - lastAt < dedupWindowMs) return
+        if (lastAt != null && now - lastAt < dedupWindowMs) {
+            return "skipped:dedup"
+        }
         recent[item.id] = now
         pending?.cancel()
         pending = scope.launch {
             prewarm(item.id)
         }
+        return "sent"
     }
 }

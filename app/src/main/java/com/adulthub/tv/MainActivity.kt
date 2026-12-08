@@ -32,7 +32,19 @@ class MainActivity : ComponentActivity() {
             val prewarm: (com.adulthub.tv.data.model.TvItem) -> Unit =
                 remember(prewarmController) { { item -> prewarmController.onItemFocused(item) } }
             val activatePrewarm: (com.adulthub.tv.data.model.TvItem) -> Unit =
-                remember(prewarmController) { { item -> prewarmController.onItemActivated(item) } }
+                remember(prewarmController) {
+                    { item ->
+                        // DIAGNOSTIC BUILD: surface the click-time prewarm state
+                        // on screen; TV logcat drops app logs, so this is the
+                        // only readable channel. Revert with the PW2 toast.
+                        val status = prewarmController.onItemActivated(item)
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "PW1: $status",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             CompositionLocalProvider(
                 LocalPlaybackPrewarm provides prewarm,
                 LocalPlaybackActivatePrewarm provides activatePrewarm

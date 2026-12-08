@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 
 val repositoryModule = module {
@@ -58,11 +59,37 @@ val repositoryModule = module {
         playbackRepository
     }
     // Focus-time prewarm hints: one settled D-pad focus, one request.
+    @Suppress("TooGenericExceptionCaught") // DIAGNOSTIC BUILD: PW2 toast needs the broad catch
     single {
         val playbackRepository = get<PlaybackRepository>()
         PlaybackPrewarmController(
             scope = get(),
-            prewarm = { playbackRepository.prewarm(it) }
+            prewarm = { videoId ->
+                // DIAGNOSTIC BUILD: PW2 shows the POST outcome on screen; the
+                // TV drops app logcat, so a toast is the only readable trace.
+                // Revert together with the PW1 toast and the rethrow in
+                // PlaybackRepository.prewarm.
+                try {
+                    playbackRepository.prewarm(videoId)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        android.widget.Toast.makeText(
+                            androidContext(),
+                            "PW2: POST ok",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        android.widget.Toast.makeText(
+                            androidContext(),
+                            "PW2 ✗ ${error.message}",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
         )
     }
 }
