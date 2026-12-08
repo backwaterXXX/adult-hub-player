@@ -78,6 +78,15 @@ data class CategoriesTabState(
     val isEmpty: Boolean get() = !isLoading && errorMessage == null && categories.isEmpty()
 }
 
+enum class ActorSort(val apiSort: String, val apiDirection: String) {
+    NAME_ASC("name", "asc"),
+    NAME_DESC("name", "desc"),
+    VIDEO_COUNT("video_count", "desc"),
+    PHOTO_COUNT("photo_count", "desc");
+
+    val next: ActorSort get() = entries[(ordinal + 1) % entries.size]
+}
+
 data class ActorsTabState(
     val allPersons: List<TvPerson> = emptyList(),
     val filteredPersons: List<TvPerson> = emptyList(),
@@ -89,6 +98,8 @@ data class ActorsTabState(
     val selectedLetter: Char? = null,
     val onlyWithPhoto: Boolean = false,
     val searchQuery: String = "",
+    val sortMode: ActorSort = ActorSort.NAME_ASC,
+    val filtersVisible: Boolean = true,
     val lastSelectedPersonId: String? = null
 ) {
     val isEmpty: Boolean get() = !isLoading && errorMessage == null && filteredPersons.isEmpty()

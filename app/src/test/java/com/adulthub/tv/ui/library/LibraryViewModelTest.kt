@@ -485,7 +485,10 @@ class LibraryViewModelTest {
             startIndex: Int,
             limit: Int,
             searchTerm: String?,
-            nameStartsWith: String?
+            nameStartsWith: String?,
+            photoOnly: Boolean,
+            sort: String?,
+            direction: String?
         ): Result<TvPersonPage> = personsResult.map { persons ->
             TvPersonPage(persons = persons, totalRecordCount = persons.size)
         }

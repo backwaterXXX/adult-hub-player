@@ -47,7 +47,10 @@ internal class ActorsTabController(
                     startIndex = startIndex,
                     limit = pageSize,
                     searchTerm = requestState.searchQuery.takeIf(String::isNotBlank),
-                    nameStartsWith = requestState.selectedLetter?.toString()
+                    nameStartsWith = requestState.selectedLetter?.toString(),
+                    photoOnly = requestState.onlyWithPhoto,
+                    sort = requestState.sortMode.apiSort,
+                    direction = requestState.sortMode.apiDirection
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -85,6 +88,25 @@ internal class ActorsTabController(
                 actorsState = state.actorsState.copy(
                     onlyWithPhoto = newOnly,
                     filteredPersons = filtered
+                )
+            )
+        }
+        // The photo filter runs server side so every page honours it, not just the loaded ones.
+        loadActors(reset = true)
+    }
+
+    fun setActorSort(mode: ActorSort) {
+        uiState.update { state ->
+            state.copy(actorsState = state.actorsState.copy(sortMode = mode))
+        }
+        loadActors(reset = true)
+    }
+
+    fun toggleActorFiltersVisible() {
+        uiState.update { state ->
+            state.copy(
+                actorsState = state.actorsState.copy(
+                    filtersVisible = !state.actorsState.filtersVisible
                 )
             )
         }
@@ -129,10 +151,11 @@ internal class ActorsTabController(
         val actors = actorsState
         return result.fold(
             onSuccess = { page ->
+                // Pages arrive in the server's sort order (name, video count or photo
+                // count); a local re-sort here would flatten every non-name sort.
                 val combined = (if (reset) emptyList() else actors.allPersons)
                     .plus(page.persons)
                     .distinctBy(TvPerson::id)
-                    .sortedBy { it.name.lowercase() }
                 val filtered = filterActors(
                     combined,
                     actors.selectedLetter,

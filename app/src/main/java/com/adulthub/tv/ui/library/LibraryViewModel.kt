@@ -267,6 +267,10 @@ class LibraryViewModel(
 
     fun toggleOnlyWithPhoto() = actorsTab.toggleOnlyWithPhoto()
 
+    fun setActorSort(mode: ActorSort) = actorsTab.setActorSort(mode)
+
+    fun toggleActorFiltersVisible() = actorsTab.toggleActorFiltersVisible()
+
     fun setActorSearchQuery(query: String) = actorsTab.setActorSearchQuery(query)
 
     // --- STUDIOS TAB (see StudiosTabController) ---

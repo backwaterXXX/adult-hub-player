@@ -124,6 +124,13 @@
     <string name="library_find_a_performer">Find a performer</string>
     <string name="library_performer_name_hint">Performer name</string>
     <string name="library_photo_only">Photo only</string>
+    <string name="library_cd_photo_only">Only performers with photos</string>
+    <string name="library_cd_filters">Toggle alphabet filters</string>
+    <string name="library_cd_sort">Change sort order</string>
+    <string name="library_sort_az">A–Z</string>
+    <string name="library_sort_za">Z–A</string>
+    <string name="library_sort_videos">Videos</string>
+    <string name="library_sort_photos">Photos</string>
     <string name="library_letter_all">ALL</string>
     <plurals name="library_showing_performers">
         <item quantity="one">Showing %1$d of %2$d performer</item>

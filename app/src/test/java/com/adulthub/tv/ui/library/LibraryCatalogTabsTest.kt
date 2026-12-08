@@ -286,7 +286,10 @@ class LibraryCatalogTabsTest {
             startIndex: Int,
             limit: Int,
             searchTerm: String?,
-            nameStartsWith: String?
+            nameStartsWith: String?,
+            photoOnly: Boolean,
+            sort: String?,
+            direction: String?
         ): Result<TvPersonPage> = personsResult.map { persons ->
             val page = persons.drop(startIndex).take(limit)
             TvPersonPage(persons = page, totalRecordCount = persons.size)

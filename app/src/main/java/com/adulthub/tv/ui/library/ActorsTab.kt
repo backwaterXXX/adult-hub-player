@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -17,6 +19,11 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -44,12 +51,104 @@ import com.adulthub.tv.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+/** Compact icon toggle used on the actors search row. */
+@Composable
+private fun ActorIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    if (selected) {
+        TvPrimaryButton(onClick = onClick, modifier = Modifier.height(36.dp)) {
+            Icon(imageVector = icon, contentDescription = contentDescription, modifier = Modifier.size(18.dp))
+        }
+    } else {
+        TvSecondaryButton(onClick = onClick, modifier = Modifier.height(36.dp)) {
+            Icon(imageVector = icon, contentDescription = contentDescription, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/** Cycles the performer sort order and shows the active mode next to the icon. */
+@Composable
+private fun ActorSortButton(sortMode: ActorSort, onClick: (ActorSort) -> Unit) {
+    TvSecondaryButton(onClick = { onClick(sortMode.next) }, modifier = Modifier.height(36.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.Sort,
+                contentDescription = stringResource(R.string.library_cd_sort),
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = stringResource(
+                    when (sortMode) {
+                        ActorSort.NAME_ASC -> R.string.library_sort_az
+                        ActorSort.NAME_DESC -> R.string.library_sort_za
+                        ActorSort.VIDEO_COUNT -> R.string.library_sort_videos
+                        ActorSort.PHOTO_COUNT -> R.string.library_sort_photos
+                    }
+                ),
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+/** The ALL and A-Z letter filter chips. */
+@Composable
+private fun ActorAlphabetRow(selectedLetter: Char?, onSelectLetter: (Char?) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            item {
+                ActorLetterChip(
+                    label = stringResource(R.string.library_letter_all),
+                    selected = selectedLetter == null,
+                    onClick = { onSelectLetter(null) }
+                )
+            }
+            items(('A'..'Z').toList()) { letter ->
+                ActorLetterChip(
+                    label = letter.toString(),
+                    selected = selectedLetter == letter,
+                    onClick = { onSelectLetter(letter) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActorLetterChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (selected) {
+        TvPrimaryButton(onClick = onClick, modifier = Modifier.height(34.dp)) {
+            Text(text = label, fontSize = 12.sp)
+        }
+    } else {
+        TvSecondaryButton(onClick = onClick, modifier = Modifier.height(34.dp)) {
+            Text(text = label, fontSize = 12.sp)
+        }
+    }
+}
+
 @Composable
 fun ActorsTab(
     state: ActorsTabState,
     onPersonClick: (TvPerson) -> Unit,
     onSelectLetter: (Char?) -> Unit,
     onToggleOnlyWithPhoto: () -> Unit,
+    onSetSort: (ActorSort) -> Unit,
+    onToggleFiltersVisible: () -> Unit,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
     getImageUrl: (TvPerson) -> String,
@@ -100,85 +199,41 @@ fun ActorsTab(
             .fillMaxSize()
             .padding(horizontal = 48.dp)
     ) {
-        TvTextField(
-            value = state.searchQuery,
-            onValueChange = onSearchQueryChange,
-            label = stringResource(R.string.library_find_a_performer),
-            hint = stringResource(R.string.library_performer_name_hint),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp)
-        )
-        // Controls: Alphabet & Photo filter (Photo only placed BEFORE "ALL")
+        // Search stays short; the row's tail carries the photo filter, the
+        // alphabet filter toggle and the sort cycler.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp),
+                .padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                // 1. Photo only button at the beginning before ALL
-                item {
-                    if (state.onlyWithPhoto) {
-                        TvPrimaryButton(
-                            onClick = onToggleOnlyWithPhoto,
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(text = stringResource(R.string.library_photo_only), fontSize = 12.sp)
-                        }
-                    } else {
-                        TvSecondaryButton(
-                            onClick = onToggleOnlyWithPhoto,
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(text = stringResource(R.string.library_photo_only), fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                // 2. ALL button
-                item {
-                    if (state.selectedLetter == null) {
-                        TvPrimaryButton(
-                            onClick = { onSelectLetter(null) },
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(text = stringResource(R.string.library_letter_all), fontSize = 12.sp)
-                        }
-                    } else {
-                        TvSecondaryButton(
-                            onClick = { onSelectLetter(null) },
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(text = stringResource(R.string.library_letter_all), fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                // 3. Letters A-Z
-                items(alphabet) { letter ->
-                    val isSelected = state.selectedLetter == letter
-                    if (isSelected) {
-                        TvPrimaryButton(
-                            onClick = { onSelectLetter(letter) },
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(text = letter.toString(), fontSize = 12.sp)
-                        }
-                    } else {
-                        TvSecondaryButton(
-                            onClick = { onSelectLetter(letter) },
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(text = letter.toString(), fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
+            TvTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchQueryChange,
+                label = stringResource(R.string.library_find_a_performer),
+                hint = stringResource(R.string.library_performer_name_hint),
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            ActorIconButton(
+                icon = Icons.Rounded.PhotoCamera,
+                contentDescription = stringResource(R.string.library_cd_photo_only),
+                selected = state.onlyWithPhoto,
+                onClick = onToggleOnlyWithPhoto
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            ActorIconButton(
+                icon = Icons.Rounded.Tune,
+                contentDescription = stringResource(R.string.library_cd_filters),
+                selected = state.filtersVisible,
+                onClick = onToggleFiltersVisible
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            ActorSortButton(sortMode = state.sortMode, onClick = onSetSort)
+        }
+        // Controls: Alphabet chips (hidden when the filter toggle collapses them)
+        if (state.filtersVisible) {
+            ActorAlphabetRow(selectedLetter = state.selectedLetter, onSelectLetter = onSelectLetter)
         }
 
         // Subtitle / count

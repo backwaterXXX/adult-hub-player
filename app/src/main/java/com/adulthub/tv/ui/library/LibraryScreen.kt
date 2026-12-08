@@ -218,6 +218,8 @@ private fun LibraryTabContent(
                 onPersonClick = viewModel::onPersonClicked,
                 onSelectLetter = viewModel::selectAlphabetLetter,
                 onToggleOnlyWithPhoto = viewModel::toggleOnlyWithPhoto,
+                onSetSort = viewModel::setActorSort,
+                onToggleFiltersVisible = viewModel::toggleActorFiltersVisible,
                 onRetry = { viewModel.loadActors() },
                 onLoadMore = viewModel::loadMoreActors,
                 onSearchQueryChange = viewModel::setActorSearchQuery,

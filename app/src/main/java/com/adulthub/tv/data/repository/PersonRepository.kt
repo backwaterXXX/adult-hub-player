@@ -37,7 +37,10 @@ open class PersonRepository(
         startIndex: Int = 0,
         limit: Int = 100,
         searchTerm: String? = null,
-        nameStartsWith: String? = null
+        nameStartsWith: String? = null,
+        photoOnly: Boolean = false,
+        sort: String? = null,
+        direction: String? = null
     ): Result<TvPersonPage> = withContext(Dispatchers.IO) {
         try {
             val api = clientManager.getApi()
@@ -45,7 +48,10 @@ open class PersonRepository(
                 offset = startIndex,
                 limit = limit.coerceAtMost(200),
                 q = searchTerm?.takeIf { it.isNotBlank() },
-                letter = nameStartsWith?.takeIf { it.isNotBlank() }
+                letter = nameStartsWith?.takeIf { it.isNotBlank() },
+                photoOnly = photoOnly,
+                sort = sort ?: "name",
+                direction = direction
             )
             val persons = response.items.map { item ->
                 TvPerson(
