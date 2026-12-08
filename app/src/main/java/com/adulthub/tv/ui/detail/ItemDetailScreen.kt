@@ -33,6 +33,7 @@ import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.ui.components.ErrorMessage
 import com.adulthub.tv.ui.components.LoadingIndicator
+import com.adulthub.tv.ui.components.LocalPlaybackPrewarm
 import com.adulthub.tv.ui.components.TvSecondaryButton
 import com.adulthub.tv.ui.theme.OledBlack
 import kotlinx.coroutines.delay
@@ -63,6 +64,14 @@ fun ItemDetailScreen(
 
     LaunchedEffect(itemId) {
         viewModel.loadDetails(itemId)
+    }
+
+    // The details screen is the last stop before play, and the card-focus
+    // hint is easily cancelled by a quick D-pad sweep; prewarm once here so
+    // the stream is warm however fast the user clicks Play.
+    val prewarmItem = LocalPlaybackPrewarm.current
+    LaunchedEffect(state.item?.id) {
+        state.item?.let(prewarmItem)
     }
 
     LaunchedEffect(isCurrentDestination, itemId) {

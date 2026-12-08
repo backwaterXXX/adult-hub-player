@@ -117,8 +117,13 @@ fun AllItemsTab(
     var lastOpenedPicker by remember { mutableStateOf<CatalogFilter?>(null) }
     val gridState = rememberLazyGridState()
     val focusRequesterMap = remember { mutableMapOf<String, FocusRequester>() }
-    // Stale requesters of a reset list would otherwise stay in the map forever.
-    LaunchedEffect(state.items) { focusRequesterMap.clear() }
+    // Drop requesters of items that left the list, but keep the ones still
+    // present: the return-to-grid restore looks the opened card up by id, and
+    // wiping the whole map here would make it no-op and fall back to a
+    // positional restore that lands on whatever shifted into the old index.
+    LaunchedEffect(state.items) {
+        focusRequesterMap.keys.retainAll(state.items.mapTo(HashSet()) { it.id })
+    }
     val hasGridItems = !state.isLoading && !state.isEmpty &&
         !(state.errorMessage != null && state.items.isEmpty()) &&
         state.items.isNotEmpty()
