@@ -41,6 +41,10 @@ data class PlaybackTechnicalInfo(
     val rebufferCount: Int = 0,
     val rebufferDurationMs: Long = 0L,
     val lastSeekBufferDurationMs: Long? = null,
+    val seekResumeMs: Long? = null,
+    val seekResumeAvgMs: Long? = null,
+    val seekResumeCount: Int = 0,
+    val seekInstantCount: Int = 0,
     val qualityLabel: String = "Unknown",
     val downloadRate: String = "Unknown"
 )
@@ -59,6 +63,15 @@ internal class PlaybackMetricsTracker {
     private var pendingSeekAtMs: Long? = null
     private var seekBufferingStartedAtMs: Long? = null
     private var lastSeekBufferDurationMs: Long? = null
+
+    // Full seek -> resume latency: from the seek discontinuity until playback
+    // is READY again. Seeks that never trigger buffering (back-buffer hits)
+    // resume instantly and are counted separately.
+    private var pendingSeekResumeAtMs: Long? = null
+    private var seekResumeCount = 0
+    private var totalSeekResumeMs = 0L
+    private var lastSeekResumeMs: Long? = null
+    private var seekInstantCount = 0
 
     @Volatile var streamFileSizeBytes: Long? = null
 
@@ -88,6 +101,11 @@ internal class PlaybackMetricsTracker {
         pendingSeekAtMs = null
         seekBufferingStartedAtMs = null
         lastSeekBufferDurationMs = null
+        pendingSeekResumeAtMs = null
+        seekResumeCount = 0
+        totalSeekResumeMs = 0L
+        lastSeekResumeMs = null
+        seekInstantCount = 0
         totalBytesTransferred.set(0L)
         downloadRateSampleBytes = 0L
         downloadRateSampleAtMs = 0L
@@ -108,13 +126,26 @@ internal class PlaybackMetricsTracker {
             pendingSeekAtMs = null
         } else if (seekAt != null) {
             pendingSeekAtMs = null
+            // The seek passed its correlation window without a buffering event,
+            // so it resumed without touching the network.
+            countInstantSeekResume()
         }
     }
 
     fun onSeekDiscontinuity() {
         if (hasRenderedFirstFrame) {
             pendingSeekAtMs = SystemClock.elapsedRealtime()
+            // A pending measurement from an earlier seek that never correlated
+            // with buffering was an instant resume as well.
+            if (pendingSeekResumeAtMs != null) countInstantSeekResume()
+            pendingSeekResumeAtMs = pendingSeekAtMs
         }
+    }
+
+    private fun countInstantSeekResume() {
+        pendingSeekResumeAtMs = null
+        seekInstantCount++
+        Log.i(DIAG_TAG, "seek_resume_instant=true instant_total=$seekInstantCount")
     }
 
     fun onRenderedFirstFrame() {
@@ -148,8 +179,23 @@ internal class PlaybackMetricsTracker {
             lastSeekBufferDurationMs = (now - startedAt).coerceAtLeast(0L)
             Log.i(DIAG_TAG, "seek_buffer_ms=$lastSeekBufferDurationMs")
             seekBufferingStartedAtMs = null
+            // Only a seek-correlated buffering proves the seek refetched data;
+            // the READY that closes it is the moment playback resumed.
+            pendingSeekResumeAtMs?.let { seekAt ->
+                lastSeekResumeMs = (now - seekAt).coerceAtLeast(0L)
+                seekResumeCount++
+                totalSeekResumeMs += lastSeekResumeMs ?: 0L
+                val avgMs = totalSeekResumeMs / seekResumeCount
+                Log.i(
+                    DIAG_TAG,
+                    "seek_resume_ms=$lastSeekResumeMs avg_ms=$avgMs buffered_total=$seekResumeCount instant_total=$seekInstantCount"
+                )
+                pendingSeekResumeAtMs = null
+            }
         }
     }
+
+    private fun avgSeekResumeMs(): Long? = if (seekResumeCount > 0) totalSeekResumeMs / seekResumeCount else null
 
     /**
      * Measures the download speed between two HUD refreshes.
@@ -270,6 +316,10 @@ internal class PlaybackMetricsTracker {
             rebufferDurationMs = totalRebufferDurationMs +
                 (bufferingStartedAtMs?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) } ?: 0L),
             lastSeekBufferDurationMs = lastSeekBufferDurationMs,
+            seekResumeMs = lastSeekResumeMs,
+            seekResumeAvgMs = avgSeekResumeMs(),
+            seekResumeCount = seekResumeCount,
+            seekInstantCount = seekInstantCount,
             qualityLabel = variant?.let(::formatQualityDescriptor) ?: "Unknown",
             downloadRate = formatBitrate(sampleDownloadRateBps()) ?: "Unknown"
         )

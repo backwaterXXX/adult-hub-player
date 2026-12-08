@@ -288,6 +288,18 @@ private fun PlaybackTechStatsRows(technicalInfo: PlaybackTechnicalInfo) {
                 value = stringResource(R.string.player_tech_value_ms, seekBufferMs)
             )
         }
+        if (technicalInfo.seekResumeCount > 0 || technicalInfo.seekInstantCount > 0) {
+            TechnicalInfoRow(
+                label = stringResource(R.string.player_tech_seek_resume),
+                value = stringResource(
+                    R.string.player_tech_seek_resume_value,
+                    technicalInfo.seekResumeMs ?: 0L,
+                    technicalInfo.seekResumeAvgMs ?: 0L,
+                    technicalInfo.seekResumeCount,
+                    technicalInfo.seekInstantCount
+                )
+            )
+        }
         TechnicalInfoRow(label = stringResource(R.string.player_tech_dropped_frames), value = "${technicalInfo.droppedFrames}")
         TechnicalInfoRow(label = stringResource(R.string.player_tech_resolution), value = technicalInfo.resolution)
         TechnicalInfoRow(label = stringResource(R.string.player_tech_quality), value = technicalInfo.qualityLabel)

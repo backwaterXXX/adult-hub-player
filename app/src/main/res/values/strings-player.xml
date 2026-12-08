@@ -56,6 +56,8 @@
     <string name="player_tech_first_frame">First Frame</string>
     <string name="player_tech_rebuffering">Rebuffering</string>
     <string name="player_tech_last_seek_buffer">Last Seek Buffer</string>
+    <string name="player_tech_seek_resume">Seek Resume</string>
+    <string name="player_tech_seek_resume_value">%1$d ms last · %2$d ms avg (%3$d refetched, %4$d instant)</string>
     <string name="player_tech_dropped_frames">Dropped Frames</string>
     <string name="player_tech_resolution">Resolution</string>
     <string name="player_tech_quality">Quality</string>
