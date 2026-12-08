@@ -206,18 +206,20 @@ open class PlaybackRepository(
 
     /**
      * Fires a focus-time prewarm so the resolver warms the Telegram resolve
-     * chain before the user presses play.
-     *
-     * DIAGNOSTIC BUILD: failures no longer die in the unreadable TV logcat —
-     * they propagate to the PW2 toast in the controller wiring. Revert with
-     * the toasts (restore the silent catch and the null-api return).
+     * chain before the user presses play. Silent by design: focus is a hint,
+     * never a user-visible flow, so failures and a missing sign-in are dropped.
      */
     open suspend fun prewarm(videoId: String) {
         if (videoId.isBlank()) return
         withContext(Dispatchers.IO) {
-            val api = clientManager.getApiOrNull()
-                ?: throw IllegalStateException("no api client (server url empty)")
-            api.prewarmPlaybackStream(videoId)
+            val api = clientManager.getApiOrNull() ?: return@withContext
+            try {
+                api.prewarmPlaybackStream(videoId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.d(PLAYBACK_TAG, "Prewarm hint dropped for $videoId: ${error.message}")
+            }
         }
     }
 
