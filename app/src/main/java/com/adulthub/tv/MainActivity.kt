@@ -4,13 +4,18 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.ui.components.LocalNetworkPermissionHost
+import com.adulthub.tv.ui.components.LocalPlaybackPrewarm
+import com.adulthub.tv.ui.components.PlaybackPrewarmController
 import com.adulthub.tv.ui.navigation.AppNavigation
 import com.adulthub.tv.ui.navigation.MobileAppNavigation
 import com.adulthub.tv.ui.player.PlayerScreenState
 import com.adulthub.tv.ui.theme.AdultHubMobileTheme
 import com.adulthub.tv.ui.theme.AdultHubTvTheme
+import org.koin.core.context.GlobalContext
 
 private const val TAG = "MainActivity"
 
@@ -22,13 +27,18 @@ class MainActivity : ComponentActivity() {
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         )
         setContent {
-            LocalNetworkPermissionHost(autoPrompt = true, touchUi = BuildConfig.FLAVOR == "mobile") {
-                if (BuildConfig.FLAVOR == "mobile") {
-                    AdultHubMobileTheme {
-                        MobileAppNavigation()
+            val prewarmController = remember { GlobalContext.get().get<PlaybackPrewarmController>() }
+            val prewarm: (com.adulthub.tv.data.model.TvItem) -> Unit =
+                remember(prewarmController) { { item -> prewarmController.onItemFocused(item) } }
+            CompositionLocalProvider(LocalPlaybackPrewarm provides prewarm) {
+                LocalNetworkPermissionHost(autoPrompt = true, touchUi = BuildConfig.FLAVOR == "mobile") {
+                    if (BuildConfig.FLAVOR == "mobile") {
+                        AdultHubMobileTheme {
+                            MobileAppNavigation()
+                        }
+                    } else {
+                        AdultHubTvTheme { AppNavigation() }
                     }
-                } else {
-                    AdultHubTvTheme { AppNavigation() }
                 }
             }
         }

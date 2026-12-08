@@ -122,6 +122,9 @@ interface AdultHubApi {
         @Query("include_sources") includeSources: Boolean = false
     ): PlaybackDescriptorDto
 
+    @POST("api/v1/playback/prewarm/{video_id}")
+    suspend fun prewarmPlaybackStream(@Path("video_id") videoId: String): PrewarmStatusDto
+
     @GET("api/v1/user/watch/{video_id}")
     suspend fun getWatchProgress(@Path("video_id") videoId: String): WatchProgressDto
 

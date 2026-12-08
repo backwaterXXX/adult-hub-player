@@ -197,6 +197,12 @@ data class PlaybackDescriptorDto(
 )
 
 @Serializable
+data class PrewarmStatusDto(
+    val status: String,
+    @SerialName("video_id") val videoId: String? = null
+)
+
+@Serializable
 data class PlaybackSourceDto(
     val id: String,
     val label: String,

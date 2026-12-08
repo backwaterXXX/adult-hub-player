@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -53,11 +54,13 @@ fun MovieCard(
 ) {
     // Read from the app root instead of collecting the DataStore once per composed card.
     val lowRamMode = LocalLowRamMode.current
+    val onMovieFocused = LocalPlaybackPrewarm.current
 
     Card(
         onClick = onClick,
         modifier = modifier
             .then(if (cardWidth == null) Modifier.fillMaxWidth() else Modifier.width(cardWidth))
+            .onFocusChanged { if (it.isFocused) onMovieFocused(item) }
             .graphicsLayer { clip = false },
         shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
         scale = CardDefaults.scale(scale = 1f, focusedScale = if (lowRamMode) 1f else 1.06f),

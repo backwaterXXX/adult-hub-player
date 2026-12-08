@@ -9,6 +9,7 @@ import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.PersonRepository
 import com.adulthub.tv.data.repository.PlaybackRepository
 import com.adulthub.tv.data.repository.StudioRepository
+import com.adulthub.tv.ui.components.PlaybackPrewarmController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -55,5 +56,13 @@ val repositoryModule = module {
                 .collect { playbackRepository.invalidateCache() }
         }
         playbackRepository
+    }
+    // Focus-time prewarm hints: one settled D-pad focus, one request.
+    single {
+        val playbackRepository = get<PlaybackRepository>()
+        PlaybackPrewarmController(
+            scope = get(),
+            prewarm = { playbackRepository.prewarm(it) }
+        )
     }
 }
