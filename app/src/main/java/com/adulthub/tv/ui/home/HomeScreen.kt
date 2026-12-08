@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +43,7 @@ import androidx.tv.material3.Text
 import com.adulthub.tv.R
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPerson
+import com.adulthub.tv.ui.components.LocalPlaybackPrewarm
 import com.adulthub.tv.ui.components.MovieCard
 import com.adulthub.tv.ui.components.PersonCard
 import com.adulthub.tv.ui.components.SectionRow
@@ -73,6 +76,16 @@ fun HomeScreen(
     var hasBeenCurrentDestination by rememberSaveable { mutableStateOf(false) }
     val homeFocusRequester = remember { FocusRequester() }
 
+    // The watch-history row reorders on every play (the played video moves to
+    // the front), so positional focus restoration lands on a shifted card.
+    // Track the focused history card by id and re-assert focus on it once the
+    // return-time reload settles.
+    val historyRowState = rememberLazyListState()
+    val historyCardRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val rootMovieFocused = LocalPlaybackPrewarm.current
+    var historyFocusedItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingHistoryFocusRestore by remember { mutableStateOf(false) }
+
     LaunchedEffect(isCurrentDestination) {
         if (isCurrentDestination) {
             if (hasBeenCurrentDestination) {
@@ -80,8 +93,25 @@ fun HomeScreen(
                 // Give the playback-stop report time to update the watch position.
                 delay(500L)
                 viewModel.loadWatchHistory()
+                pendingHistoryFocusRestore = true
             }
             hasBeenCurrentDestination = true
+        }
+    }
+
+    LaunchedEffect(
+        pendingHistoryFocusRestore,
+        state.watchHistorySection.isLoading,
+        state.watchHistorySection.items
+    ) {
+        if (!pendingHistoryFocusRestore || state.watchHistorySection.isLoading) return@LaunchedEffect
+        pendingHistoryFocusRestore = false
+        val targetId = historyFocusedItemId ?: return@LaunchedEffect
+        val index = state.watchHistorySection.items.indexOfFirst { it.id == targetId }
+        if (index >= 0) {
+            historyRowState.scrollToItem(index)
+            delay(150L)
+            runCatching { historyCardRequesters[targetId]?.requestFocus() }
         }
     }
 
@@ -136,20 +166,32 @@ fun HomeScreen(
                         emptyMessage = "",
                         onRetry = viewModel::loadWatchHistory
                     ) {
-                        LazyRow(
-                            modifier = Modifier.focusRestorer(),
-                            contentPadding = PaddingValues(horizontal = 48.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        CompositionLocalProvider(
+                            LocalPlaybackPrewarm provides { item ->
+                                historyFocusedItemId = item.id
+                                rootMovieFocused(item)
+                            }
                         ) {
-                            items(
-                                items = state.watchHistorySection.items,
-                                key = { "history_${it.id}" }
-                            ) { item ->
-                                MovieCard(
-                                    item = item,
-                                    imageUrl = viewModel.getItemImageUrl(item),
-                                    onClick = { viewModel.onMovieClicked(item) }
-                                )
+                            LazyRow(
+                                state = historyRowState,
+                                modifier = Modifier.focusRestorer(),
+                                contentPadding = PaddingValues(horizontal = 48.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                items(
+                                    items = state.watchHistorySection.items,
+                                    key = { "history_${it.id}" }
+                                ) { item ->
+                                    val requester = remember(item.id) {
+                                        historyCardRequesters.getOrPut(item.id) { FocusRequester() }
+                                    }
+                                    MovieCard(
+                                        item = item,
+                                        imageUrl = viewModel.getItemImageUrl(item),
+                                        onClick = { viewModel.onMovieClicked(item) },
+                                        modifier = Modifier.focusRequester(requester)
+                                    )
+                                }
                             }
                         }
                     }

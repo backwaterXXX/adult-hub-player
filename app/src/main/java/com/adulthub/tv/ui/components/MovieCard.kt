@@ -60,7 +60,10 @@ fun MovieCard(
         onClick = onClick,
         modifier = modifier
             .then(if (cardWidth == null) Modifier.fillMaxWidth() else Modifier.width(cardWidth))
-            .onFocusChanged { if (it.isFocused) onMovieFocused(item) }
+            // The Card's focusable node sits INSIDE the component (the focused
+            // scale proves it), so an ancestor only ever sees subtree focus -
+            // `isFocused` would never fire here.
+            .onFocusChanged { if (it.hasFocus) onMovieFocused(item) }
             .graphicsLayer { clip = false },
         shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
         scale = CardDefaults.scale(scale = 1f, focusedScale = if (lowRamMode) 1f else 1.06f),
