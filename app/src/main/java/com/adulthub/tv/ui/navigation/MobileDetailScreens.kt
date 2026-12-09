@@ -28,6 +28,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.adulthub.tv.R
 import com.adulthub.tv.data.model.ShuffleContextMode
+import com.adulthub.tv.data.model.TvItem
+import com.adulthub.tv.ui.components.LocalPlaybackActivatePrewarm
 import com.adulthub.tv.ui.components.formattedDurationLabel
 import com.adulthub.tv.ui.detail.ItemDetailNavEvent
 import com.adulthub.tv.ui.detail.ItemDetailViewModel
@@ -53,7 +55,7 @@ fun MobilePersonScreen(
         state.person?.bio?.let { Text(it) }
         LazyColumn {
             items(state.movies, key = { it.id }) { item ->
-                MobileMediaCard(item.title, vm.getItemImageUrl(item)) { onItem(item.id) }
+                MobileMediaCard(item.title, vm.getItemImageUrl(item), itemId = item.id, providerVideoId = item.providerVideoId) { onItem(item.id) }
             }
         }
     }
@@ -70,7 +72,13 @@ fun MobileItemDetailScreen(
     onSearch: (String) -> Unit
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    val prewarmActivate = LocalPlaybackActivatePrewarm.current
     LaunchedEffect(itemId) { vm.loadDetails(itemId) }
+    // Opening the details screen means a play is one tap away: warm the
+    // stream in the background, deduped with the card-click hint.
+    LaunchedEffect(itemId) {
+        prewarmActivate(TvItem(id = itemId, title = state.item?.title ?: ""))
+    }
     LaunchedEffect(vm) {
         vm.navEvents.collect { event ->
             when (event) {

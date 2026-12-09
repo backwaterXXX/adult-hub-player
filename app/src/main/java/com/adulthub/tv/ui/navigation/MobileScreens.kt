@@ -49,10 +49,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.adulthub.tv.R
+import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.ui.auth.AuthViewModel
 import com.adulthub.tv.ui.components.CatalogArtwork
 import com.adulthub.tv.ui.components.LocalLowRamMode
 import com.adulthub.tv.ui.components.LocalNetworkPermission
+import com.adulthub.tv.ui.components.LocalPlaybackActivatePrewarm
 import com.adulthub.tv.ui.components.ThumbnailQualityConfig
 import com.adulthub.tv.ui.theme.NeonPink
 
@@ -92,7 +94,15 @@ internal fun MobileMediaPosterCard(
     onClick: () -> Unit
 ) {
     val lowRamMode = LocalLowRamMode.current
-    Card(Modifier.width(142.dp).height(196.dp).clickable(onClick = onClick), shape = RoundedCornerShape(14.dp)) {
+    // Same activation hint as the TV MovieCard: the click is the dependable
+    // prewarm signal, and video-less cards (persons) pass no itemId.
+    val onMovieActivated = LocalPlaybackActivatePrewarm.current
+    Card(Modifier.width(142.dp).height(196.dp).clickable(onClick = {
+        if (itemId != null) {
+            onMovieActivated(TvItem(id = itemId, title = title, providerVideoId = providerVideoId))
+        }
+        onClick()
+    }), shape = RoundedCornerShape(14.dp)) {
         Box(Modifier.fillMaxSize().background(Color(0xFF202027))) {
             CatalogArtwork(
                 imageUrl = imageUrl,
@@ -133,8 +143,20 @@ internal fun MobileCatalogTile(title: String, subtitle: String?, onClick: () -> 
 }
 
 @Composable
-internal fun MobileMediaCard(title: String, imageUrl: String?, onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().heightIn(min = 96.dp).clickable(onClick = onClick)) {
+internal fun MobileMediaCard(
+    title: String,
+    imageUrl: String?,
+    itemId: String? = null,
+    providerVideoId: String? = null,
+    onClick: () -> Unit
+) {
+    val onMovieActivated = LocalPlaybackActivatePrewarm.current
+    Card(Modifier.fillMaxWidth().heightIn(min = 96.dp).clickable(onClick = {
+        if (itemId != null) {
+            onMovieActivated(TvItem(id = itemId, title = title, providerVideoId = providerVideoId))
+        }
+        onClick()
+    })) {
         Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AsyncImage(model = imageUrl, contentDescription = title, modifier = Modifier.size(width = 68.dp, height = 88.dp))
             Text(title, Modifier.weight(1f).padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)

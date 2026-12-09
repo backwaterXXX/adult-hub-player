@@ -75,7 +75,7 @@ fun MobileSearchScreen(
             if (state.movies.isNotEmpty()) {
                 item(key = "h_movies") { MobileSearchSectionHeader(stringResource(R.string.mobile_movies)) }
                 items(state.movies, key = { "m${it.id}" }) { item ->
-                    MobileMediaCard(item.title, clientManager.getItemImageUrl(item)) {
+                    MobileMediaCard(item.title, clientManager.getItemImageUrl(item), itemId = item.id, providerVideoId = item.providerVideoId) {
                         if (item.providerVideoId != null) onPlay(item.id) else onItem(item.id)
                     }
                 }
@@ -105,7 +105,8 @@ fun MobileSearchScreen(
                 items(state.channelVideos, key = { "c${it.id}" }) { video ->
                     MobileMediaCard(
                         video.title,
-                        resolveResolverUrl(video.thumbnail, state.resolverBaseUrl)
+                        resolveResolverUrl(video.thumbnail, state.resolverBaseUrl),
+                        itemId = video.providerVideoId.ifBlank { video.id }
                     ) { onPlay(video.providerVideoId.ifBlank { video.id }) }
                 }
             }
