@@ -83,8 +83,16 @@ class AuthRepositoryTest {
         repository.initiateQuickConnect(serverUrl).getOrThrow()
 
         // The mobile build must not introduce itself as the TV application.
-        assertEquals(BuildConfig.CLIENT_NAME, loginRequest.captured.deviceName)
-        assertEquals(BuildConfig.CLIENT_NAME, pairingRequest.captured.deviceName)
+        assertTrue(loginRequest.captured.deviceName.orEmpty().startsWith(BuildConfig.CLIENT_NAME))
+        assertEquals(loginRequest.captured.deviceName, pairingRequest.captured.deviceName)
+    }
+
+    @Test
+    fun `device name includes manufacturer and model without duplicates`() {
+        assertEquals("Adult Hub TV · TCL 65C845", clientDeviceName("Adult Hub TV", "TCL", "65C845"))
+        assertEquals("Adult Hub Mobile · Samsung Galaxy S24", clientDeviceName("Adult Hub Mobile", "Samsung", "Samsung Galaxy S24"))
+        assertEquals("Adult Hub Mobile", clientDeviceName("Adult Hub Mobile", "unknown", " "))
+        assertEquals(128, clientDeviceName("Adult Hub TV", "TCL", "X".repeat(200)).length)
     }
 
     @Test

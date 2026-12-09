@@ -1,5 +1,6 @@
 package com.adulthub.tv.data.repository
 
+import android.os.Build
 import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.AuthLoginRequestDto
@@ -28,6 +29,18 @@ data class QuickConnectInitResult(
 
 private const val TAG = "AuthRepository"
 private const val SERVER_SIGN_OUT_TIMEOUT_MS = 3_000L
+
+internal fun clientDeviceName(clientName: String, manufacturer: String?, model: String?): String {
+    val maker = manufacturer?.trim()?.takeUnless { it.isBlank() || it.equals("unknown", ignoreCase = true) }
+    val product = model?.trim()?.takeUnless { it.isBlank() || it.equals("unknown", ignoreCase = true) }
+    val device = when {
+        maker == null -> product
+        product == null -> maker
+        product.startsWith(maker, ignoreCase = true) -> product
+        else -> "$maker $product"
+    }
+    return if (device == null) clientName.take(128) else "$clientName · $device".take(128)
+}
 
 open class AuthRepository(
     private val clientManager: AdultHubClientManager,
@@ -79,7 +92,7 @@ open class AuthRepository(
                 AuthLoginRequestDto(
                     username = username,
                     password = password,
-                    deviceName = BuildConfig.CLIENT_NAME,
+                    deviceName = clientDeviceName(BuildConfig.CLIENT_NAME, Build.MANUFACTURER, Build.MODEL),
                     deviceId = clientManager.deviceId
                 )
             )
@@ -138,7 +151,7 @@ open class AuthRepository(
             val api = clientManager.createApi(baseUrl = normalizedUrl)
             val response = api.pairInit(
                 PairingInitRequestDto(
-                    deviceName = BuildConfig.CLIENT_NAME,
+                    deviceName = clientDeviceName(BuildConfig.CLIENT_NAME, Build.MANUFACTURER, Build.MODEL),
                     deviceId = clientManager.deviceId
                 )
             )
