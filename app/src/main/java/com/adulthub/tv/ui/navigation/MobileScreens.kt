@@ -97,12 +97,15 @@ internal fun MobileMediaPosterCard(
     // Same activation hint as the TV MovieCard: the click is the dependable
     // prewarm signal, and video-less cards (persons) pass no itemId.
     val onMovieActivated = LocalPlaybackActivatePrewarm.current
-    Card(Modifier.width(142.dp).height(196.dp).clickable(onClick = {
-        if (itemId != null) {
-            onMovieActivated(TvItem(id = itemId, title = title, providerVideoId = providerVideoId))
-        }
-        onClick()
-    }), shape = RoundedCornerShape(14.dp)) {
+    Card(
+        Modifier.width(142.dp).height(196.dp).clickable(onClick = {
+            if (itemId != null) {
+                onMovieActivated(TvItem(id = itemId, title = title, providerVideoId = providerVideoId))
+            }
+            onClick()
+        }),
+        shape = RoundedCornerShape(14.dp)
+    ) {
         Box(Modifier.fillMaxSize().background(Color(0xFF202027))) {
             CatalogArtwork(
                 imageUrl = imageUrl,
@@ -151,12 +154,14 @@ internal fun MobileMediaCard(
     onClick: () -> Unit
 ) {
     val onMovieActivated = LocalPlaybackActivatePrewarm.current
-    Card(Modifier.fillMaxWidth().heightIn(min = 96.dp).clickable(onClick = {
-        if (itemId != null) {
-            onMovieActivated(TvItem(id = itemId, title = title, providerVideoId = providerVideoId))
-        }
-        onClick()
-    })) {
+    Card(
+        Modifier.fillMaxWidth().heightIn(min = 96.dp).clickable(onClick = {
+            if (itemId != null) {
+                onMovieActivated(TvItem(id = itemId, title = title, providerVideoId = providerVideoId))
+            }
+            onClick()
+        })
+    ) {
         Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AsyncImage(model = imageUrl, contentDescription = title, modifier = Modifier.size(width = 68.dp, height = 88.dp))
             Text(title, Modifier.weight(1f).padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
