@@ -112,7 +112,15 @@ class PlayerViewModel(
      */
     private var playbackOwner: SessionOwner? = null
     private var playbackSessionIdentity: SessionIdentity? = null
-    private var lastQualityReportPlaybackId: Long? = null
+    private val playbackQualityReporter = PlaybackQualityReporter(playbackRepository)
+    internal val reportPlaybackQuality: (PlayerUiState.Ready, PlaybackTechnicalInfo) -> Unit = { ready, metrics ->
+        playbackQualityReporter.report(
+            ready = ready,
+            metrics = metrics,
+            owner = playbackSessionIdentity,
+            scope = persistenceScope ?: viewModelScope
+        )
+    }
 
     /** The playback whose final write is running. Volatile: updated from the persistence scope and read on main. */
     @Volatile
@@ -153,7 +161,7 @@ class PlayerViewModel(
             // write of this playback stays with the account it belongs to.
             playbackOwner = accountScope?.currentOwner()
             playbackSessionIdentity = playbackRepository.currentSessionIdentity()
-            lastQualityReportPlaybackId = null
+            playbackQualityReporter.reset()
             // The completion of the final write belongs to one playback, so a new
             // playback starts without the completion of the previous one.
             _finalizationCompleted.value = false
@@ -235,7 +243,7 @@ class PlayerViewModel(
                 // to the account of the video that is being replaced.
                 playbackOwner = accountScope?.currentOwner()
                 playbackSessionIdentity = playbackRepository.currentSessionIdentity()
-                lastQualityReportPlaybackId = null
+                playbackQualityReporter.reset()
 
                 val resolvedRandomItem = resolveRandomItem(currentItem, libraryId, currentId)
                 if (resolvedRandomItem == null) {
@@ -539,28 +547,6 @@ class PlayerViewModel(
         stopOwnedSession(currentPositionMs)
     }
 
-    fun reportPlaybackQuality(ready: PlayerUiState.Ready, metrics: PlaybackTechnicalInfo) {
-        if (lastQualityReportPlaybackId == ready.playbackRequestId) return
-        val owner = playbackSessionIdentity ?: return
-        lastQualityReportPlaybackId = ready.playbackRequestId
-        val report = PlaybackQualityReportDto(
-            sessionId = ready.qualitySessionId,
-            started = metrics.firstFrameMs != null,
-            firstFrameMs = metrics.firstFrameMs?.coerceIn(0L, 3_600_000L)?.toInt(),
-            rebufferCount = metrics.rebufferCount.coerceAtLeast(0),
-            rebufferDurationMs = metrics.rebufferDurationMs.coerceIn(0L, 43_200_000L),
-            seekResumeCount = metrics.seekResumeCount.coerceAtLeast(0),
-            seekResumeAvgMs = metrics.seekResumeAvgMs?.coerceIn(0L, 3_600_000L)?.toInt(),
-            seekInstantCount = metrics.seekInstantCount.coerceAtLeast(0),
-            droppedFrames = metrics.droppedFrames.coerceAtLeast(0),
-            retryCount = metrics.retryCount.coerceIn(0, 1_000)
-        )
-        (persistenceScope ?: viewModelScope).launch {
-            val result = playbackRepository.reportPlaybackQuality(report, owner)
-            if (result.isFailure) Log.w(PERF_TAG, "Playback quality report failed")
-        }
-    }
-
     /**
      * Stops the reporting session of this view model.
      *
@@ -715,6 +701,43 @@ class PlayerViewModel(
         }
         if (stored.isFailure) {
             Log.w(PERF_TAG, "The watch history write failed")
+        }
+    }
+}
+
+private class PlaybackQualityReporter(
+    private val playbackRepository: PlaybackRepository
+) {
+    private var lastReportedPlaybackId: Long? = null
+
+    fun reset() {
+        lastReportedPlaybackId = null
+    }
+
+    fun report(
+        ready: PlayerUiState.Ready,
+        metrics: PlaybackTechnicalInfo,
+        owner: SessionIdentity?,
+        scope: CoroutineScope
+    ) {
+        if (lastReportedPlaybackId == ready.playbackRequestId) return
+        val sessionOwner = owner ?: return
+        lastReportedPlaybackId = ready.playbackRequestId
+        val report = PlaybackQualityReportDto(
+            sessionId = ready.qualitySessionId,
+            started = metrics.firstFrameMs != null,
+            firstFrameMs = metrics.firstFrameMs?.coerceIn(0L, 3_600_000L)?.toInt(),
+            rebufferCount = metrics.rebufferCount.coerceAtLeast(0),
+            rebufferDurationMs = metrics.rebufferDurationMs.coerceIn(0L, 43_200_000L),
+            seekResumeCount = metrics.seekResumeCount.coerceAtLeast(0),
+            seekResumeAvgMs = metrics.seekResumeAvgMs?.coerceIn(0L, 3_600_000L)?.toInt(),
+            seekInstantCount = metrics.seekInstantCount.coerceAtLeast(0),
+            droppedFrames = metrics.droppedFrames.coerceAtLeast(0),
+            retryCount = metrics.retryCount.coerceIn(0, 1_000)
+        )
+        scope.launch {
+            val result = playbackRepository.reportPlaybackQuality(report, sessionOwner)
+            if (result.isFailure) Log.w("PlaybackPerf", "Playback quality report failed")
         }
     }
 }
