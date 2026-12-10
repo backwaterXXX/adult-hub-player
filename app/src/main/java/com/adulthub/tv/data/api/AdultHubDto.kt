@@ -197,6 +197,20 @@ data class PlaybackDescriptorDto(
 )
 
 @Serializable
+data class PlaybackQualityReportDto(
+    @SerialName("session_id") val sessionId: String,
+    val started: Boolean,
+    @SerialName("first_frame_ms") val firstFrameMs: Int? = null,
+    @SerialName("rebuffer_count") val rebufferCount: Int = 0,
+    @SerialName("rebuffer_duration_ms") val rebufferDurationMs: Long = 0L,
+    @SerialName("seek_resume_count") val seekResumeCount: Int = 0,
+    @SerialName("seek_resume_avg_ms") val seekResumeAvgMs: Int? = null,
+    @SerialName("seek_instant_count") val seekInstantCount: Int = 0,
+    @SerialName("dropped_frames") val droppedFrames: Int = 0,
+    @SerialName("retry_count") val retryCount: Int = 0
+)
+
+@Serializable
 data class PrewarmStatusDto(
     val status: String,
     @SerialName("video_id") val videoId: String? = null

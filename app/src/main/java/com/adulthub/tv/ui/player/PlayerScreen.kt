@@ -175,6 +175,12 @@ fun PlayerScreen(
     // finally leaves composition.
     val exitPlayer: (Long) -> Unit = { positionMs ->
         playerManager.pause()
+        (uiState as? PlayerUiState.Ready)?.let { ready ->
+            viewModel.reportPlaybackQuality(
+                ready,
+                playerManager.getTechnicalInfo(ready.playbackInfo, ready.resolverLatencyMs)
+            )
+        }
         viewModel.onExitPlayer(positionMs, reportingSessionId)
         onBack()
     }

@@ -3,6 +3,7 @@ package com.adulthub.tv.data.repository
 import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.PlaybackDescriptorDto
+import com.adulthub.tv.data.api.PlaybackQualityReportDto
 import com.adulthub.tv.data.api.PlaybackRenditionDto
 import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.api.WatchProgressUpdateDto
@@ -278,6 +279,19 @@ open class PlaybackRepository(
         playMethod: PlayMethod,
         owner: SessionIdentity? = null
     ): Result<Unit> = Result.success(Unit)
+
+    open suspend fun reportPlaybackQuality(
+        report: PlaybackQualityReportDto,
+        owner: SessionIdentity?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        capturePlaybackResult {
+            // Quality telemetry belongs to the authenticated session that started
+            // the playback and is dropped if that session has since changed.
+            val api = apiForOwner(owner) ?: return@capturePlaybackResult
+            api.reportPlaybackQuality(report)
+            Unit
+        }
+    }
 
     open suspend fun reportPlaybackProgress(
         itemId: String,

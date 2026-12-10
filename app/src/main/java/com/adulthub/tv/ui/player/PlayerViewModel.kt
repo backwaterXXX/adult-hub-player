@@ -5,6 +5,8 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.R
+import com.adulthub.tv.data.api.PlaybackQualityReportDto
+import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.local.AccountScope
 import com.adulthub.tv.data.local.SessionOwner
 import com.adulthub.tv.data.local.SettingsDataStore
@@ -20,6 +22,7 @@ import com.adulthub.tv.data.resolver.VideoVariant
 import com.adulthub.tv.data.resolver.VideoVariantsResult
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.player.PlaybackReporter
+import com.adulthub.tv.player.PlaybackTechnicalInfo
 import com.adulthub.tv.ui.components.userFacingMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +42,7 @@ sealed interface PlayerUiState {
         val playbackInfo: PlaybackInfo,
         val startPositionMs: Long = 0L,
         val playbackRequestId: Long = 0L,
+        val qualitySessionId: String = java.util.UUID.randomUUID().toString(),
         val resolverLatencyMs: Long = 0L,
         val pendingResumePositionMs: Long? = null
     ) : PlayerUiState
@@ -107,6 +111,8 @@ class PlayerViewModel(
      * write stays with the account the playback belongs to.
      */
     private var playbackOwner: SessionOwner? = null
+    private var playbackSessionIdentity: SessionIdentity? = null
+    private var lastQualityReportPlaybackId: Long? = null
 
     /** The playback whose final write is running. Volatile: updated from the persistence scope and read on main. */
     @Volatile
@@ -146,6 +152,8 @@ class PlayerViewModel(
             // The owner of the playback is captured before the first write. A late
             // write of this playback stays with the account it belongs to.
             playbackOwner = accountScope?.currentOwner()
+            playbackSessionIdentity = playbackRepository.currentSessionIdentity()
+            lastQualityReportPlaybackId = null
             // The completion of the final write belongs to one playback, so a new
             // playback starts without the completion of the previous one.
             _finalizationCompleted.value = false
@@ -226,6 +234,8 @@ class PlayerViewModel(
                 // The random playback belongs to the account that is signed in now, not
                 // to the account of the video that is being replaced.
                 playbackOwner = accountScope?.currentOwner()
+                playbackSessionIdentity = playbackRepository.currentSessionIdentity()
+                lastQualityReportPlaybackId = null
 
                 val resolvedRandomItem = resolveRandomItem(currentItem, libraryId, currentId)
                 if (resolvedRandomItem == null) {
@@ -527,6 +537,28 @@ class PlayerViewModel(
         reportingSessionId?.let { _reportingSessionId.value = it }
         finalizePlayback(currentPositionMs, isEnded = false)
         stopOwnedSession(currentPositionMs)
+    }
+
+    fun reportPlaybackQuality(ready: PlayerUiState.Ready, metrics: PlaybackTechnicalInfo) {
+        if (lastQualityReportPlaybackId == ready.playbackRequestId) return
+        val owner = playbackSessionIdentity ?: return
+        lastQualityReportPlaybackId = ready.playbackRequestId
+        val report = PlaybackQualityReportDto(
+            sessionId = ready.qualitySessionId,
+            started = metrics.firstFrameMs != null,
+            firstFrameMs = metrics.firstFrameMs?.coerceIn(0L, 3_600_000L)?.toInt(),
+            rebufferCount = metrics.rebufferCount.coerceAtLeast(0),
+            rebufferDurationMs = metrics.rebufferDurationMs.coerceIn(0L, 43_200_000L),
+            seekResumeCount = metrics.seekResumeCount.coerceAtLeast(0),
+            seekResumeAvgMs = metrics.seekResumeAvgMs?.coerceIn(0L, 3_600_000L)?.toInt(),
+            seekInstantCount = metrics.seekInstantCount.coerceAtLeast(0),
+            droppedFrames = metrics.droppedFrames.coerceAtLeast(0),
+            retryCount = metrics.retryCount.coerceIn(0, 1_000)
+        )
+        (persistenceScope ?: viewModelScope).launch {
+            val result = playbackRepository.reportPlaybackQuality(report, owner)
+            if (result.isFailure) Log.w(PERF_TAG, "Playback quality report failed")
+        }
     }
 
     /**

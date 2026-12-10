@@ -125,6 +125,9 @@ interface AdultHubApi {
     @POST("api/v1/playback/prewarm/{video_id}")
     suspend fun prewarmPlaybackStream(@Path("video_id") videoId: String): PrewarmStatusDto
 
+    @POST("api/v1/usage/playback-quality")
+    suspend fun reportPlaybackQuality(@Body body: PlaybackQualityReportDto): GenericOkResponseDto
+
     @GET("api/v1/user/watch/{video_id}")
     suspend fun getWatchProgress(@Path("video_id") videoId: String): WatchProgressDto
 

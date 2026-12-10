@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -74,6 +75,7 @@ internal fun PlayerPlaybackEffects(
     onResetPlaybackUi: () -> Unit,
     onShowOsd: () -> Unit
 ) {
+    val latestReadyState by rememberUpdatedState(readyState)
     // Connect PlayerManager callbacks to ViewModel and PlaybackReporter
     LaunchedEffect(playerManager) {
         // A runtime error often means that the stream address expired. The retry
@@ -92,6 +94,12 @@ internal fun PlayerPlaybackEffects(
         }
         playerManager.onPlaybackEnded = {
             val session = getReportingSessionId()
+            latestReadyState?.let { ready ->
+                viewModel.reportPlaybackQuality(
+                    ready,
+                    playerManager.getTechnicalInfo(ready.playbackInfo, ready.resolverLatencyMs)
+                )
+            }
             if (viewModel.onPlaybackEnded(playerManager.currentPositionMs.value, session)) {
                 viewModel.playRandomMovie(currentPositionMs = 0L, reportingSessionId = session)
             }
