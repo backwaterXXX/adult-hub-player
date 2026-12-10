@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 private const val DIAG_TAG = "PlayerManager"
 private const val MIN_TRUSTWORTHY_FILE_SIZE_BYTES = 1024L * 1024L
-private const val SEEK_BUFFER_CORRELATION_WINDOW_MS = 3_000L
+internal const val SEEK_BUFFER_CORRELATION_WINDOW_MS = 3_000L
 
 data class PlaybackTechnicalInfo(
     val playMethod: String,
@@ -121,15 +121,18 @@ internal class PlaybackMetricsTracker {
             rebufferCount++
         }
         val seekAt = pendingSeekAtMs
-        if (seekAt != null && now - seekAt <= SEEK_BUFFER_CORRELATION_WINDOW_MS) {
+        if (seekAt != null) {
             seekBufferingStartedAtMs = now
             pendingSeekAtMs = null
-        } else if (seekAt != null) {
-            pendingSeekAtMs = null
-            // The seek passed its correlation window without a buffering event,
-            // so it resumed without touching the network.
-            countInstantSeekResume()
         }
+    }
+
+    fun finishSeekWithoutBuffering() {
+        if (pendingSeekAtMs == null) return
+        pendingSeekAtMs = null
+        // The settle window elapsed without a BUFFERING event. This seek used
+        // data already in the back buffer and can now be counted as instant.
+        countInstantSeekResume()
     }
 
     fun onSeekDiscontinuity() {

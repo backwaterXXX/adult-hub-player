@@ -82,6 +82,7 @@ class PlayerManager(
     private var mediaSession: MediaSession? = null
     private var positionPollJob: Job? = null
     private var retryJob: Job? = null
+    private var pendingSeekCompletionJob: Job? = null
     private var playbackGeneration = 0L
     private val retryBudget = RetryBudget(STABLE_PLAYBACK_MS)
     private var totalRetryCount = 0
@@ -170,7 +171,11 @@ class PlayerManager(
             }
 
             when (playbackState) {
-                Player.STATE_BUFFERING -> metrics.onBuffering()
+                Player.STATE_BUFFERING -> {
+                    metrics.onBuffering()
+                    pendingSeekCompletionJob?.cancel()
+                    pendingSeekCompletionJob = null
+                }
 
                 Player.STATE_READY -> {
                     metrics.finishBufferingMeasurement()
@@ -211,6 +216,12 @@ class PlayerManager(
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 metrics.onSeekDiscontinuity()
+                pendingSeekCompletionJob?.cancel()
+                pendingSeekCompletionJob = coroutineScope.launch(Dispatchers.Main) {
+                    delay(SEEK_BUFFER_CORRELATION_WINDOW_MS)
+                    metrics.finishSeekWithoutBuffering()
+                    pendingSeekCompletionJob = null
+                }
             }
         }
 
@@ -304,6 +315,8 @@ class PlayerManager(
         playbackGeneration += 1
         retryJob?.cancel()
         retryJob = null
+        pendingSeekCompletionJob?.cancel()
+        pendingSeekCompletionJob = null
         retryBudget.reset()
         totalRetryCount = 0
         _retryStatus.value = null
@@ -445,6 +458,8 @@ class PlayerManager(
         check(!released) { "Cannot start playback after PlayerManager.release()" }
         _errorMessage.value = null
         _durationMs.value = 0L
+        pendingSeekCompletionJob?.cancel()
+        pendingSeekCompletionJob = null
         metrics.resetForAttempt()
         if (resetPlaybackSpeed) {
             exoPlayer.setPlaybackSpeed(1.0f)
