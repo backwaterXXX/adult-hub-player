@@ -35,12 +35,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -101,15 +101,17 @@ fun MobilePlayerOverlay(
     var expanded by remember { mutableStateOf(false) }
     var showQualityPicker by remember { mutableStateOf(false) }
     var isDraggingSeek by remember { mutableStateOf(false) }
-    var dragPositionMs by remember { mutableFloatStateOf(position.toFloat()) }
+    val seekState = remember(duration) {
+        SliderState(value = position.toFloat(), trackRange = 0f..duration.coerceAtLeast(1L).toFloat())
+    }
     LaunchedEffect(isOsdVisible) {
         if (!isOsdVisible) {
             expanded = false
             showQualityPicker = false
         }
     }
-    LaunchedEffect(position, isDraggingSeek) {
-        if (!isDraggingSeek) dragPositionMs = position.toFloat()
+    LaunchedEffect(seekState, position, isDraggingSeek) {
+        if (!isDraggingSeek) seekState.value = position.toFloat()
     }
 
     // Keep the video tappable when the controls have faded away.
@@ -240,19 +242,18 @@ fun MobilePlayerOverlay(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(formatTime(position), color = Color.White, fontSize = 12.sp)
                         Slider(
-                            value = if (isDraggingSeek) dragPositionMs else position.toFloat(),
+                            state = seekState,
                             enabled = duration > 0L,
                             onValueChange = {
-                                dragPositionMs = it
+                                seekState.value = it
                                 isDraggingSeek = true
                                 onInteraction()
                             },
                             onValueChangeFinished = {
-                                if (duration > 0L) onSeekTo(dragPositionMs.toLong())
+                                if (duration > 0L) onSeekTo(seekState.value.toLong())
                                 isDraggingSeek = false
                                 onInteraction()
                             },
-                            valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
                             modifier = Modifier.weight(1f).padding(horizontal = 8.dp).graphicsLayer { scaleY = 0.6f }
                         )
                         Text(if (duration > 0L) formatTime(duration) else stringResource(R.string.player_time_unknown), color = Color.White.copy(alpha = .75f), fontSize = 12.sp)

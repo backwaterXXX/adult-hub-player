@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.annotation.DelicateCoilApi
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -185,6 +186,7 @@ class AdultHubTvApp :
      * needs a restart. "Off" is a privacy choice, so it takes effect immediately:
      * the cached pictures are deleted and the loader stops writing new ones.
      */
+    @OptIn(DelicateCoilApi::class)
     private fun applyImageCacheLimit(limitMb: Int) {
         val previous = imageCacheLimitMb.getAndSet(limitMb)
         if (previous == limitMb || limitMb > 0) return

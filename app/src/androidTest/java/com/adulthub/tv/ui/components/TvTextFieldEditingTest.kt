@@ -6,7 +6,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -67,5 +67,11 @@ class TvTextFieldEditingTest {
         composeRule.waitForIdle()
 
         assertEquals("matrix", value.value)
+
+        composeRule.runOnIdle { value.value = "" }
+        composeRule.onNode(hasSetTextAction()).performTextInput("alien")
+        composeRule.waitForIdle()
+
+        assertEquals("alien", value.value)
     }
 }

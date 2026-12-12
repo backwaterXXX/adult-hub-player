@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -24,6 +25,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,7 +44,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,7 @@ import com.adulthub.tv.ui.components.LocalLowRamMode
 import com.adulthub.tv.ui.components.LocalNetworkPermission
 import com.adulthub.tv.ui.components.LocalPlaybackActivatePrewarm
 import com.adulthub.tv.ui.components.ThumbnailQualityConfig
+import com.adulthub.tv.ui.components.rememberSyncedTextFieldState
 import com.adulthub.tv.ui.theme.NeonPink
 
 @Composable
@@ -234,14 +236,11 @@ fun MobileLoginScreen(vm: AuthViewModel, onBack: () -> Unit) {
     MobilePage(stringResource(R.string.mobile_login_title), state.serverUrl) {
         OutlinedTextField(state.username, vm::onUsernameChanged, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.login_username_label)) }, singleLine = true)
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            state.password,
-            vm::onPasswordChanged,
-            Modifier.fillMaxWidth(),
+        OutlinedSecureTextField(
+            state = rememberSyncedTextFieldState(state.password, vm::onPasswordChanged),
+            modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.login_password_label)) },
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            singleLine = true
+            textObfuscationMode = TextObfuscationMode.Hidden
         )
         Spacer(Modifier.height(14.dp))
         Button(

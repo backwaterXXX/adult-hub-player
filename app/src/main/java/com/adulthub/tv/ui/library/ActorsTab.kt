@@ -20,8 +20,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -76,7 +76,7 @@ private fun ActorSortButton(sortMode: ActorSort, onClick: (ActorSort) -> Unit) {
     TvSecondaryButton(onClick = { onClick(sortMode.next) }, modifier = Modifier.height(36.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                imageVector = Icons.Rounded.Sort,
+                imageVector = Icons.AutoMirrored.Rounded.Sort,
                 contentDescription = stringResource(R.string.library_cd_sort),
                 modifier = Modifier.size(16.dp)
             )

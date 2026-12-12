@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -85,9 +84,7 @@ internal fun SettingsResolverCard(uiState: SettingsUiState, viewModel: SettingsV
                     autoCorrectEnabled = false,
                     imeAction = ImeAction.Done
                 ),
-                keyboardActions = KeyboardActions(
-                    onDone = { viewModel.setResolverUrl(uiState.resolverUrlDraft) }
-                ),
+                onDone = { viewModel.setResolverUrl(it) },
                 modifier = Modifier.fillMaxWidth(0.7f)
             )
             Spacer(modifier = Modifier.height(12.dp))

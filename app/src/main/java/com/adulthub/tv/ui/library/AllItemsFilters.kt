@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -220,7 +222,8 @@ internal fun CatalogFilterDialog(
     onDismiss: () -> Unit,
     onSelect: (String?) -> Unit
 ) {
-    var query by remember(title) { mutableStateOf("") }
+    val queryState = remember(title) { TextFieldState() }
+    val query = queryState.text.toString()
     val filterListHint = stringResource(R.string.library_filter_list_hint)
     val searchFocus = remember(title) { FocusRequester() }
     val searchInteraction = remember(title) { MutableInteractionSource() }
@@ -268,16 +271,15 @@ internal fun CatalogFilterDialog(
             ) {
                 if (editState.isEditing) {
                     BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
+                        state = queryState,
+                        lineLimits = TextFieldLineLimits.SingleLine,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
                         interactionSource = searchInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(editState.editFocusRequester)
                             .onFocusChanged { editState.onEditorFocusChanged(it.isFocused) },
-                        decorationBox = { inner ->
+                        decorator = { inner ->
                             if (query.isEmpty()) {
                                 Text(filterListHint, color = Color.White.copy(alpha = 0.45f), fontSize = 16.sp)
                             }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
@@ -97,16 +95,15 @@ fun LoginScreen(
                         onValueChange = viewModel::onPasswordChanged,
                         label = stringResource(R.string.login_password_label),
                         hint = stringResource(R.string.login_password_hint),
-                        visualTransformation = PasswordVisualTransformation(),
+                        password = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done
                         ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                localNetwork.ensureGranted(state.serverUrl) { viewModel.signIn() }
-                            }
-                        ),
+                        onDone = { password ->
+                            viewModel.onPasswordChanged(password)
+                            localNetwork.ensureGranted(state.serverUrl) { viewModel.signIn() }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(24.dp))

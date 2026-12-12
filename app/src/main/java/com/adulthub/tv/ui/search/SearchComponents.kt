@@ -24,8 +24,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +63,7 @@ import com.adulthub.tv.data.resolver.resolveResolverUrl
 import com.adulthub.tv.ui.components.LoadingIndicator
 import com.adulthub.tv.ui.components.MovieCard
 import com.adulthub.tv.ui.components.PersonCard
+import com.adulthub.tv.ui.components.rememberSyncedTextFieldState
 import com.adulthub.tv.ui.components.rememberTvInlineEditState
 import com.adulthub.tv.ui.theme.CardSurface
 import com.adulthub.tv.ui.theme.CardSurfaceFocused
@@ -81,6 +82,7 @@ internal fun SearchInputField(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val fieldState = rememberSyncedTextFieldState(value, onValueChange)
     val searchInputHint = stringResource(R.string.library_search_input_hint)
     val isFocused by interactionSource.collectIsFocusedAsState()
     val editState = rememberTvInlineEditState()
@@ -112,17 +114,16 @@ internal fun SearchInputField(
     ) {
         if (editState.isEditing) {
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
+                state = fieldState,
                 textStyle = TextStyle(
                     color = Color.White,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 cursorBrush = SolidColor(NeonPink),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = {}),
+                onKeyboardAction = {},
                 interactionSource = interactionSource,
                 modifier = Modifier
                     .fillMaxWidth()
