@@ -139,6 +139,14 @@ class HomeViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
+                    _uiState.update {
+                        it.copy(
+                            watchHistorySection = SectionState(isLoading = true),
+                            latestSection = SectionState(isLoading = true),
+                            randomSection = SectionState(isLoading = true),
+                            discoverRows = emptyList()
+                        )
+                    }
                     loadAll()
                     requestCategoryRows(settingsDataStore.selectedHomeCategoryIds.firstOrNull())
                 }
@@ -243,6 +251,22 @@ class HomeViewModel(
                 )
             }
         }
+    }
+
+    fun resetForAccountChange() {
+        watchHistoryJob?.cancel()
+        latestJob?.cancel()
+        randomJob?.cancel()
+        discoverJob?.cancel()
+        performersJob?.cancel()
+        categoryRowsJob?.cancel()
+        _uiState.value = HomeUiState(
+            watchHistorySection = SectionState(isLoading = false),
+            latestSection = SectionState(isLoading = false),
+            randomSection = SectionState(isLoading = false),
+            performersSection = SectionState(isLoading = false),
+            categoryRowsLoading = false
+        )
     }
 
     fun loadWatchHistory() {

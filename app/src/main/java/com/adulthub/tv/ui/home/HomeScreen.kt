@@ -104,11 +104,20 @@ fun HomeScreen(
         if (!pendingHistoryFocusRestore || state.watchHistorySection.isLoading) return@LaunchedEffect
         pendingHistoryFocusRestore = false
         val targetId = historyFocusedItemId ?: return@LaunchedEffect
-        val index = state.watchHistorySection.items.indexOfFirst { it.id == targetId }
+        val items = state.watchHistorySection.items
+        val index = items.indexOfFirst { it.id == targetId }
         if (index >= 0) {
             historyRowState.scrollToItem(index)
             delay(150L)
             runCatching { historyCardRequesters[targetId]?.requestFocus() }
+        } else if (items.isNotEmpty()) {
+            // Focused item left history (e.g. finished watching or hidden); land on first available card.
+            val fallbackId = items.first().id
+            historyRowState.scrollToItem(0)
+            delay(150L)
+            runCatching { historyCardRequesters[fallbackId]?.requestFocus() }
+        } else {
+            runCatching { homeFocusRequester.requestFocus() }
         }
     }
 

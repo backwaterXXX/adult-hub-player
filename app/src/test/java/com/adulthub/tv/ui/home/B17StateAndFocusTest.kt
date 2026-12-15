@@ -1,0 +1,194 @@
+package com.adulthub.tv.ui.home
+
+import android.app.Application
+import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.CatalogDiscoverResponseDto
+import com.adulthub.tv.data.api.CatalogDiscoverSectionDto
+import com.adulthub.tv.data.api.CatalogVideoItemDto
+import com.adulthub.tv.data.local.AccountKeyProvider
+import com.adulthub.tv.data.local.SettingsDataStore
+import com.adulthub.tv.data.local.TelegramProgressStore
+import com.adulthub.tv.data.model.ItemFilter
+import com.adulthub.tv.data.model.TvCategory
+import com.adulthub.tv.data.model.TvItem
+import com.adulthub.tv.data.model.TvPerson
+import com.adulthub.tv.data.repository.LibraryRepository
+import com.adulthub.tv.data.repository.PersonRepository
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import retrofit2.HttpException
+import retrofit2.Response
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class B17StateAndFocusTest {
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    private val createdViewModels = mutableListOf<HomeViewModel>()
+
+    @After
+    fun tearDown() {
+        createdViewModels.forEach { it.resetForAccountChange() }
+        createdViewModels.clear()
+        Dispatchers.resetMain()
+    }
+
+    private fun buildHomeViewModel(
+        discoverResult: Result<CatalogDiscoverResponseDto>
+    ): HomeViewModel {
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        every { settingsDataStore.excludedTags } returns flowOf(emptySet())
+        every { settingsDataStore.selectedHomeCategoryIds } returns flowOf(emptySet())
+        every { settingsDataStore.selectedLibraryId } returns flowOf("lib-1")
+        coEvery { settingsDataStore.getSavedLibraryName() } returns "Main"
+
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        every { clientManager.currentServerUrl } returns "https://hub.example"
+        every { clientManager.getApiOrNull() } returns null
+
+        val fakeLibraryRepo = object : LibraryRepository(
+            clientManager = clientManager,
+            settingsDataStore = settingsDataStore,
+            telegramProgressStore = mockk<TelegramProgressStore>(relaxed = true),
+            accountKeyProvider = mockk<AccountKeyProvider>(relaxed = true)
+        ) {
+            override suspend fun getLatestItems(parentId: String?, limit: Int): Result<List<TvItem>> =
+                Result.success(listOf(TvItem(id = "v-latest", title = "Latest")))
+
+            override suspend fun getRandomItems(parentId: String?, limit: Int, filters: Set<ItemFilter>): Result<List<TvItem>> =
+                Result.success(listOf(TvItem(id = "v-rand", title = "Random")))
+
+            override suspend fun getRandomItemsWithSeed(
+                parentId: String?,
+                limit: Int,
+                filters: Set<ItemFilter>,
+                seed: String?,
+                refresh: Boolean
+            ): Result<List<TvItem>> = Result.success(listOf(TvItem(id = "v-rand-new", title = "Refreshed Random")))
+
+            override suspend fun getDiscoverSections(limitPerSection: Int, seed: String?, refresh: Boolean): Result<CatalogDiscoverResponseDto> =
+                discoverResult
+
+            override suspend fun getGenres(parentId: String?, limit: Int): Result<List<TvCategory>> = Result.success(emptyList())
+        }
+
+        val fakePersonRepo = object : PersonRepository(clientManager, mockk(relaxed = true), settingsDataStore) {
+            override suspend fun getPersons(
+                parentId: String?,
+                startIndex: Int,
+                limit: Int,
+                searchTerm: String?,
+                nameStartsWith: String?
+            ): Result<List<TvPerson>> = Result.success(emptyList())
+        }
+
+        return HomeViewModel(
+            libraryRepository = fakeLibraryRepo,
+            personRepository = fakePersonRepo,
+            settingsDataStore = settingsDataStore,
+            clientManager = clientManager,
+            context = mockk<Application>(relaxed = true)
+        ).also { createdViewModels.add(it) }
+    }
+
+    @Test
+    fun `discover rows are deduplicated against primary rows and empty rows are dropped`() = runTest(testDispatcher) {
+        val discover = CatalogDiscoverResponseDto(
+            seed = "s1",
+            sections = listOf(
+                CatalogDiscoverSectionDto(
+                    id = "continue_watching",
+                    title = "Kontynuuj",
+                    items = listOf(CatalogVideoItemDto(id = "v-cw", title = "CW"))
+                ),
+                CatalogDiscoverSectionDto(
+                    id = "short_films",
+                    title = "Krótsze",
+                    items = listOf(CatalogVideoItemDto(id = "v-cw", title = "CW"))
+                ),
+                CatalogDiscoverSectionDto(
+                    id = "long_films",
+                    title = "Dłuższe",
+                    items = listOf(CatalogVideoItemDto(id = "v-long", title = "Long"))
+                )
+            )
+        )
+        val vm = buildHomeViewModel(Result.success(discover))
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertEquals(listOf("v-cw"), state.watchHistorySection.items.map { it.id })
+        assertEquals(listOf("long_films"), state.discoverRows.map { it.categoryId })
+        assertEquals(listOf("v-long"), state.discoverRows[0].items.map { it.id })
+    }
+
+    @Test
+    fun `resetForAccountChange clears all sections including discoverRows`() = runTest(testDispatcher) {
+        val discover = CatalogDiscoverResponseDto(
+            seed = "s1",
+            sections = listOf(
+                CatalogDiscoverSectionDto(
+                    id = "long_films",
+                    title = "Dłuższe",
+                    items = listOf(CatalogVideoItemDto(id = "v-long", title = "Long"))
+                )
+            )
+        )
+        val vm = buildHomeViewModel(Result.success(discover))
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.discoverRows.size)
+
+        vm.resetForAccountChange()
+        val cleared = vm.uiState.value
+        assertTrue(cleared.watchHistorySection.items.isEmpty())
+        assertTrue(cleared.latestSection.items.isEmpty())
+        assertTrue(cleared.randomSection.items.isEmpty())
+        assertTrue(cleared.discoverRows.isEmpty())
+    }
+
+    @Test
+    fun `401 from discover surfaces error instead of being silently swallowed`() = runTest(testDispatcher) {
+        val body = """{"error":"unauthorized"}""".toResponseBody("application/json".toMediaType())
+        val http401 = HttpException(Response.error<Any>(401, body))
+        val vm = buildHomeViewModel(Result.failure(http401))
+        advanceUntilIdle()
+
+        assertNotNull(vm.uiState.value.latestSection.errorMessage)
+    }
+
+    @Test
+    fun `loadRandom with refresh uses seeded refresh and toggleRandomUnwatchedOnly updates filter`() = runTest(testDispatcher) {
+        val vm = buildHomeViewModel(Result.failure(IllegalStateException("legacy")))
+        advanceUntilIdle()
+        assertEquals(listOf("v-rand"), vm.uiState.value.randomSection.items.map { it.id })
+
+        vm.toggleRandomUnwatchedOnly()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.randomUnwatchedOnly)
+
+        vm.loadRandom(refresh = true)
+        advanceUntilIdle()
+        assertEquals(listOf("v-rand-new"), vm.uiState.value.randomSection.items.map { it.id })
+    }
+}
