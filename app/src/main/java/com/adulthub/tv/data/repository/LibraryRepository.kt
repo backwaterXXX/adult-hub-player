@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 
 data class TvLibrary(
     val id: String,
@@ -322,7 +323,7 @@ open class LibraryRepository(
             val isFavorite = if (filters.contains(ItemFilter.IS_FAVORITE)) true else null
             val unwatchedOnly = if (filters.contains(ItemFilter.IS_UNPLAYED)) true else null
 
-            val seeded = runCatching {
+            val seeded = try {
                 api.getVideos(
                     offset = 0,
                     limit = limit.coerceIn(1, 50),
@@ -332,7 +333,13 @@ open class LibraryRepository(
                     seed = seed,
                     refresh = refresh.takeIf { it }
                 )
-            }.getOrNull()
+            } catch (e: HttpException) {
+                if (e.code() in setOf(400, 404, 405, 501)) {
+                    null
+                } else {
+                    throw e
+                }
+            }
             if (seeded != null && seeded.items.isNotEmpty()) {
                 var items = seeded.items.map { it.toTvItem(baseUrl) }
                 if (filters.contains(ItemFilter.IS_UNPLAYED)) {

@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import retrofit2.HttpException
 
 @Immutable
 data class SectionState<T>(
@@ -171,20 +172,35 @@ class HomeViewModel(
         discoverJob?.cancel()
         discoverJob = viewModelScope.launch {
             val baseUrl = clientManager.currentServerUrl.orEmpty()
-            val discover = libraryRepository.getDiscoverSections(limitPerSection = 12).getOrNull()
-                ?: return@launch
+            val discoverResult = libraryRepository.getDiscoverSections(limitPerSection = 12)
             ensureActive()
+            val err = discoverResult.exceptionOrNull()
+            if (err is HttpException && (err.code() == 401 || err.code() == 403)) {
+                _uiState.update { state ->
+                    state.copy(
+                        latestSection = state.latestSection.copy(
+                            errorMessage = err.userFacingMessage(context, R.string.home_error_latest),
+                            isLoading = false
+                        )
+                    )
+                }
+                return@launch
+            }
+            val discover = discoverResult.getOrNull() ?: return@launch
             if (discover.sections.isEmpty()) return@launch
 
             val extraRows = mutableListOf<HomeCategoryRow>()
             var continueWatching: List<TvItem>? = null
+            var recentlyAdded: List<TvItem>? = null
             var discoverNew: List<TvItem>? = null
+            val seenIds = mutableSetOf<String>()
 
             for (sec in discover.sections) {
                 val mapped = filterExcluded(sec.items.map { it.toTvItem(baseUrl) })
+                    .filter { seenIds.add(it.id) }
                 when (sec.id) {
                     "continue_watching" -> continueWatching = mapped
-                    "recently_added" -> Unit
+                    "recently_added" -> recentlyAdded = mapped
                     "discover_new" -> discoverNew = mapped
                     else -> if (mapped.isNotEmpty()) {
                         extraRows.add(
@@ -199,18 +215,31 @@ class HomeViewModel(
             }
 
             _uiState.update { state ->
+                val resolvedHistory = if (!continueWatching.isNullOrEmpty()) continueWatching else state.watchHistorySection.items
+                val resolvedLatest = if (!recentlyAdded.isNullOrEmpty()) recentlyAdded else state.latestSection.items
+                val resolvedRandom = if (!discoverNew.isNullOrEmpty()) discoverNew else state.randomSection.items
+                val primaryIds = (resolvedHistory + resolvedLatest + resolvedRandom).mapTo(mutableSetOf()) { it.id }
+                val dedupedExtraRows = extraRows.mapNotNull { row ->
+                    val filtered = row.items.filter { it.id !in primaryIds }
+                    if (filtered.isEmpty()) null else row.copy(items = filtered)
+                }
                 state.copy(
                     watchHistorySection = if (!continueWatching.isNullOrEmpty()) {
                         SectionState(items = continueWatching, isLoading = false)
                     } else {
                         state.watchHistorySection
                     },
+                    latestSection = if (!recentlyAdded.isNullOrEmpty()) {
+                        SectionState(items = recentlyAdded, isLoading = false)
+                    } else {
+                        state.latestSection
+                    },
                     randomSection = if (!discoverNew.isNullOrEmpty()) {
                         SectionState(items = discoverNew, isLoading = false)
                     } else {
                         state.randomSection
                     },
-                    discoverRows = extraRows
+                    discoverRows = dedupedExtraRows
                 )
             }
         }
