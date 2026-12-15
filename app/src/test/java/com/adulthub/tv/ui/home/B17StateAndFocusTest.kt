@@ -8,17 +8,21 @@ import com.adulthub.tv.data.api.CatalogVideoItemDto
 import com.adulthub.tv.data.local.AccountKeyProvider
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.TelegramProgressStore
+import com.adulthub.tv.data.model.AuthState
 import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.TvCategory
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPerson
+import com.adulthub.tv.data.repository.AuthRepository
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.PersonRepository
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -190,5 +194,84 @@ class B17StateAndFocusTest {
         vm.loadRandom(refresh = true)
         advanceUntilIdle()
         assertEquals(listOf("v-rand-new"), vm.uiState.value.randomSection.items.map { it.id })
+    }
+
+    @Test
+    fun `late response from previous account cannot restore stale data after logout or account switch`() = runTest(testDispatcher) {
+        val gate = CompletableDeferred<Result<CatalogDiscoverResponseDto>>()
+        val authFlow = MutableStateFlow<AuthState>(
+            AuthState.Authenticated(
+                serverUrl = "https://hub.example",
+                serverName = "Hub",
+                accessToken = "tok-a",
+                username = "userA",
+                userId = "uA"
+            )
+        )
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        every { settingsDataStore.excludedTags } returns flowOf(emptySet())
+        every { settingsDataStore.selectedHomeCategoryIds } returns flowOf(emptySet())
+        every { settingsDataStore.selectedLibraryId } returns flowOf("lib-1")
+        coEvery { settingsDataStore.getSavedLibraryName() } returns "Main"
+
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        every { clientManager.currentServerUrl } returns "https://hub.example"
+        every { clientManager.getApiOrNull() } returns null
+
+        val fakeLibraryRepo = object : LibraryRepository(
+            clientManager = clientManager,
+            settingsDataStore = settingsDataStore,
+            telegramProgressStore = mockk<TelegramProgressStore>(relaxed = true),
+            accountKeyProvider = mockk<AccountKeyProvider>(relaxed = true)
+        ) {
+            override suspend fun getLatestItems(parentId: String?, limit: Int): Result<List<TvItem>> =
+                Result.success(emptyList())
+
+            override suspend fun getRandomItems(parentId: String?, limit: Int, filters: Set<ItemFilter>): Result<List<TvItem>> =
+                Result.success(emptyList())
+
+            override suspend fun getDiscoverSections(limitPerSection: Int, seed: String?, refresh: Boolean): Result<CatalogDiscoverResponseDto> =
+                gate.await()
+
+            override suspend fun getGenres(parentId: String?, limit: Int): Result<List<TvCategory>> = Result.success(emptyList())
+        }
+        val fakePersonRepo = object : PersonRepository(clientManager, mockk(relaxed = true), settingsDataStore) {
+            override suspend fun getPersons(parentId: String?, startIndex: Int, limit: Int, searchTerm: String?, nameStartsWith: String?): Result<List<TvPerson>> =
+                Result.success(emptyList())
+        }
+        val fakeAuthRepo = mockk<AuthRepository>(relaxed = true)
+        every { fakeAuthRepo.authState } returns authFlow
+
+        val vm = HomeViewModel(
+            libraryRepository = fakeLibraryRepo,
+            personRepository = fakePersonRepo,
+            settingsDataStore = settingsDataStore,
+            clientManager = clientManager,
+            authRepository = fakeAuthRepo,
+            context = mockk<Application>(relaxed = true)
+        ).also { createdViewModels.add(it) }
+
+        testDispatcher.scheduler.runCurrent()
+
+        authFlow.value = AuthState.NotAuthenticated
+        testDispatcher.scheduler.runCurrent()
+
+        gate.complete(
+            Result.success(
+                CatalogDiscoverResponseDto(
+                    seed = "stale",
+                    sections = listOf(
+                        CatalogDiscoverSectionDto(
+                            id = "long_films",
+                            title = "Stale Row",
+                            items = listOf(CatalogVideoItemDto(id = "stale-1", title = "Stale Video"))
+                        )
+                    )
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        assertTrue("Stale discoverRows must not reappear after logout", vm.uiState.value.discoverRows.isEmpty())
     }
 }

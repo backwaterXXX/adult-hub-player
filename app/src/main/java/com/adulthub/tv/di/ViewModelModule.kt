@@ -33,6 +33,7 @@ val viewModelModule = module {
             clientManager = get(),
             telegramProgressStore = getOrNull(),
             watchHistoryStore = getOrNull(),
+            authRepository = getOrNull(),
             context = androidApplication()
         )
     }

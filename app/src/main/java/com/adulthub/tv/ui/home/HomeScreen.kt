@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -82,6 +83,11 @@ fun HomeScreen(
     val historyCardRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var historyFocusedItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingHistoryFocusRestore by remember { mutableStateOf(false) }
+    val discoverRowStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
+    val discoverCardRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var discoverFocusedSectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var discoverFocusedItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDiscoverFocusRestore by remember { mutableStateOf(false) }
 
     LaunchedEffect(isCurrentDestination) {
         if (isCurrentDestination) {
@@ -91,6 +97,9 @@ fun HomeScreen(
                 delay(500L)
                 viewModel.loadWatchHistory()
                 pendingHistoryFocusRestore = true
+                if (discoverFocusedItemId != null) {
+                    pendingDiscoverFocusRestore = true
+                }
             }
             hasBeenCurrentDestination = true
         }
@@ -118,6 +127,30 @@ fun HomeScreen(
             runCatching { historyCardRequesters[fallbackId]?.requestFocus() }
         } else {
             runCatching { homeFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(pendingDiscoverFocusRestore, state.discoverRows) {
+        if (!pendingDiscoverFocusRestore) return@LaunchedEffect
+        pendingDiscoverFocusRestore = false
+        val secId = discoverFocusedSectionId ?: return@LaunchedEffect
+        val targetId = discoverFocusedItemId ?: return@LaunchedEffect
+        val row = state.discoverRows.firstOrNull { it.categoryId == secId }
+        if (row == null || row.items.isEmpty()) {
+            runCatching { homeFocusRequester.requestFocus() }
+            return@LaunchedEffect
+        }
+        val rowState = discoverRowStates[secId]
+        val index = row.items.indexOfFirst { it.id == targetId }
+        if (index >= 0) {
+            rowState?.scrollToItem(index)
+            delay(150L)
+            runCatching { discoverCardRequesters["${secId}_$targetId"]?.requestFocus() }
+        } else {
+            val fallbackId = row.items.first().id
+            rowState?.scrollToItem(0)
+            delay(150L)
+            runCatching { discoverCardRequesters["${secId}_$fallbackId"]?.requestFocus() }
         }
     }
 
@@ -312,8 +345,12 @@ fun HomeScreen(
                 items = state.discoverRows,
                 key = { "discover_${it.categoryId}" }
             ) { discoverRow ->
+                val rowState = discoverRowStates.getOrPut(discoverRow.categoryId) {
+                    androidx.compose.foundation.lazy.LazyListState()
+                }
                 SectionRow(title = discoverRow.categoryName) {
                     LazyRow(
+                        state = rowState,
                         modifier = Modifier.focusRestorer(),
                         contentPadding = PaddingValues(horizontal = 48.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -322,10 +359,25 @@ fun HomeScreen(
                             items = discoverRow.items,
                             key = { it.id }
                         ) { item ->
+                            val reqKey = "${discoverRow.categoryId}_${item.id}"
+                            val cardRequester = discoverCardRequesters.getOrPut(reqKey) { FocusRequester() }
                             MovieCard(
                                 item = item,
                                 imageUrl = viewModel.getItemImageUrl(item),
-                                onClick = { viewModel.onMovieClicked(item) }
+                                modifier = Modifier
+                                    .focusRequester(cardRequester)
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused) {
+                                            discoverFocusedSectionId = discoverRow.categoryId
+                                            discoverFocusedItemId = item.id
+                                            historyFocusedItemId = null
+                                        }
+                                    },
+                                onClick = {
+                                    discoverFocusedSectionId = discoverRow.categoryId
+                                    discoverFocusedItemId = item.id
+                                    viewModel.onMovieClicked(item)
+                                }
                             )
                         }
                     }

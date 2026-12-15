@@ -10,9 +10,11 @@ import com.adulthub.tv.data.api.toTvItem
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.TelegramProgressStore
 import com.adulthub.tv.data.local.WatchHistoryStore
+import com.adulthub.tv.data.model.AuthState
 import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPerson
+import com.adulthub.tv.data.repository.AuthRepository
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.PersonRepository
 import com.adulthub.tv.diagnostics.AppLog as Log
@@ -85,6 +87,7 @@ class HomeViewModel(
     private val clientManager: AdultHubClientManager,
     private val telegramProgressStore: TelegramProgressStore? = null,
     private val watchHistoryStore: WatchHistoryStore? = null,
+    private val authRepository: AuthRepository? = null,
     private val context: Application
 ) : ViewModel() {
 
@@ -105,6 +108,9 @@ class HomeViewModel(
     private var discoverJob: kotlinx.coroutines.Job? = null
     private var categoryRowsJob: kotlinx.coroutines.Job? = null
     private var surpriseMeInFlight = false
+    @Volatile
+    private var loadEpoch: Long = 0L
+    private var activeAccountKey: Pair<String, String>? = null
 
     init {
         viewModelScope.launch {
@@ -139,6 +145,7 @@ class HomeViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
+                    loadEpoch++
                     _uiState.update {
                         it.copy(
                             watchHistorySection = SectionState(isLoading = true),
@@ -150,6 +157,30 @@ class HomeViewModel(
                     loadAll()
                     requestCategoryRows(settingsDataStore.selectedHomeCategoryIds.firstOrNull())
                 }
+        }
+        authRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.authState.distinctUntilChanged().collect { auth ->
+                    when (auth) {
+                        is AuthState.NotAuthenticated -> {
+                            activeAccountKey = null
+                            resetForAccountChange()
+                        }
+                        is AuthState.Authenticated -> {
+                            val key = auth.userId to auth.serverUrl
+                            if (activeAccountKey != null && activeAccountKey != key) {
+                                activeAccountKey = key
+                                resetForAccountChange()
+                                loadAll()
+                                requestCategoryRows(settingsDataStore.selectedHomeCategoryIds.firstOrNull())
+                            } else {
+                                activeAccountKey = key
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
         }
         loadAll()
     }
@@ -178,10 +209,12 @@ class HomeViewModel(
 
     private fun loadDiscoverSections() {
         discoverJob?.cancel()
+        val epoch = loadEpoch
         discoverJob = viewModelScope.launch {
             val baseUrl = clientManager.currentServerUrl.orEmpty()
             val discoverResult = libraryRepository.getDiscoverSections(limitPerSection = 12)
             ensureActive()
+            if (epoch != loadEpoch) return@launch
             val err = discoverResult.exceptionOrNull()
             if (err is HttpException && (err.code() == 401 || err.code() == 403)) {
                 _uiState.update { state ->
@@ -254,6 +287,7 @@ class HomeViewModel(
     }
 
     fun resetForAccountChange() {
+        loadEpoch++
         watchHistoryJob?.cancel()
         latestJob?.cancel()
         randomJob?.cancel()
@@ -271,6 +305,7 @@ class HomeViewModel(
 
     fun loadWatchHistory() {
         watchHistoryJob?.cancel()
+        val epoch = loadEpoch
         watchHistoryJob = viewModelScope.launch {
             _uiState.update { it.copy(watchHistorySection = it.watchHistorySection.copy(isLoading = true, errorMessage = null)) }
             val api = clientManager.getApiOrNull()
@@ -279,12 +314,14 @@ class HomeViewModel(
                 api?.getVideos(limit = WatchHistoryStore.MAX_HISTORY_ENTRIES, sort = "last_watched")
             }.getOrNull()
             ensureActive()
+            if (epoch != loadEpoch) return@launch
             if (sharedHistory != null) {
                 val items = filterExcluded(sharedHistory.items.map { it.toTvItem(baseUrl) })
                 _uiState.update { it.copy(watchHistorySection = SectionState(items = items)) }
                 return@launch
             }
             val records = watchHistoryStore?.history?.firstOrNull().orEmpty()
+            if (epoch != loadEpoch) return@launch
             // The local record already carries every field the row shows (position from
             // progressFraction, played flag, poster, runtime), so it maps without a
             // per-record server round-trip. Syncing progress made by other clients is the
@@ -297,9 +334,11 @@ class HomeViewModel(
 
     fun loadLatest() {
         latestJob?.cancel()
+        val epoch = loadEpoch
         latestJob = viewModelScope.launch {
             _uiState.update { it.copy(latestSection = it.latestSection.copy(isLoading = true, errorMessage = null)) }
             val result = libraryRepository.getLatestItems(limit = 20)
+            if (epoch != loadEpoch) return@launch
             _uiState.update { state ->
                 result.fold(
                     onSuccess = { items ->
@@ -316,6 +355,7 @@ class HomeViewModel(
 
     fun loadRandom(refresh: Boolean = false) {
         randomJob?.cancel()
+        val epoch = loadEpoch
         randomJob = viewModelScope.launch {
             _uiState.update { it.copy(randomSection = it.randomSection.copy(isLoading = true, errorMessage = null)) }
             val filters = if (_uiState.value.randomUnwatchedOnly) setOf(ItemFilter.IS_UNPLAYED) else emptySet()
@@ -324,6 +364,7 @@ class HomeViewModel(
             } else {
                 libraryRepository.getRandomItems(limit = 20, filters = filters)
             }
+            if (epoch != loadEpoch) return@launch
             _uiState.update { state ->
                 result.fold(
                     onSuccess = { items ->
