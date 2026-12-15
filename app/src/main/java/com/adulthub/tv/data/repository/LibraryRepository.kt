@@ -2,6 +2,7 @@ package com.adulthub.tv.data.repository
 
 import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.CatalogDiscoverResponseDto
 import com.adulthub.tv.data.api.WatchProgressUpdateDto
 import com.adulthub.tv.data.api.toTvItem
 import com.adulthub.tv.data.local.AccountKeyProvider
@@ -280,15 +281,69 @@ open class LibraryRepository(
         else -> this
     }
 
+    open suspend fun getDiscoverSections(
+        limitPerSection: Int = 12,
+        seed: String? = null,
+        refresh: Boolean = false
+    ): Result<CatalogDiscoverResponseDto> = withContext(Dispatchers.IO) {
+        try {
+            val api = clientManager.getApiOrNull()
+                ?: return@withContext Result.failure(IllegalStateException("Client API not initialized"))
+            Result.success(api.getDiscover(limitPerSection = limitPerSection, seed = seed, refresh = refresh))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     open suspend fun getRandomItems(
         parentId: String? = null,
         limit: Int = 20,
         filters: Set<ItemFilter> = emptySet()
+    ): Result<List<TvItem>> = getRandomItemsWithSeed(
+        parentId = parentId,
+        limit = limit,
+        filters = filters,
+        seed = null,
+        refresh = false
+    )
+
+    open suspend fun getRandomItemsWithSeed(
+        parentId: String? = null,
+        limit: Int = 20,
+        filters: Set<ItemFilter> = emptySet(),
+        seed: String? = null,
+        refresh: Boolean = false
     ): Result<List<TvItem>> = withContext(Dispatchers.IO) {
         try {
             val api = clientManager.getApi()
             val baseUrl = clientManager.currentServerUrl ?: ""
             val isFavorite = if (filters.contains(ItemFilter.IS_FAVORITE)) true else null
+            val unwatchedOnly = if (filters.contains(ItemFilter.IS_UNPLAYED)) true else null
+
+            val seeded = runCatching {
+                api.getVideos(
+                    offset = 0,
+                    limit = limit.coerceIn(1, 50),
+                    sort = "random",
+                    isFavorite = isFavorite,
+                    unwatchedOnly = unwatchedOnly,
+                    seed = seed,
+                    refresh = refresh.takeIf { it }
+                )
+            }.getOrNull()
+            if (seeded != null && seeded.items.isNotEmpty()) {
+                var items = seeded.items.map { it.toTvItem(baseUrl) }
+                if (filters.contains(ItemFilter.IS_UNPLAYED)) {
+                    items = items.filter { !it.isPlayed }
+                } else if (filters.contains(ItemFilter.IS_PLAYED)) {
+                    items = items.filter { it.isPlayed }
+                }
+                if (items.isNotEmpty()) {
+                    return@withContext Result.success(items.take(limit))
+                }
+            }
 
             val initial = api.getVideos(
                 offset = 0,

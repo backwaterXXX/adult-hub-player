@@ -20,9 +20,15 @@ fun CatalogVideoItemDto.toTvItem(baseUrl: String = ""): TvItem {
         }
     }
 
+    val fallbackTitle = if (durationSeconds >= 60) {
+        "Video · ${durationSeconds / 60}m"
+    } else {
+        "Library Video"
+    }
+
     return TvItem(
         id = id,
-        title = title.ifBlank { "Untitled" },
+        title = title.trim().ifBlank { fallbackTitle },
         overview = plot,
         year = releaseDate?.take(4)?.toIntOrNull(),
         runtimeTicks = durationSeconds.toLong() * 10_000_000L,
@@ -49,6 +55,7 @@ fun CatalogVideoItemDto.toTvItem(baseUrl: String = ""): TvItem {
         fileSizeBytes = fileSizeBytes,
         width = width,
         height = height,
-        quality = quality
+        quality = quality,
+        reasons = reasons
     )
 }

@@ -44,7 +44,8 @@ data class TvItem(
     val height: Int? = null,
     /** Server-side quality tier; the card badge and the library filter share it. */
     val quality: String? = null,
-    val isHidden: Boolean = false
+    val isHidden: Boolean = false,
+    val reasons: List<String> = emptyList()
 ) {
     /**
      * True only for a legacy provider-only reference the catalog cannot resolve.

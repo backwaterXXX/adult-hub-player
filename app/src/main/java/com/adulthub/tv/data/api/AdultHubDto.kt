@@ -101,7 +101,8 @@ data class CatalogVideoItemDto(
     @SerialName("height") val height: Int? = null,
     /** Server-side tier: "low", "medium", "high" or null when it has no signal. */
     @SerialName("quality") val quality: String? = null,
-    @SerialName("user_state") val userState: CatalogUserStateDto? = null
+    @SerialName("user_state") val userState: CatalogUserStateDto? = null,
+    @SerialName("reasons") val reasons: List<String> = emptyList()
 )
 
 @Serializable
@@ -127,7 +128,22 @@ data class CatalogVideoListResponseDto(
     @SerialName("total_count") val totalCount: Int = 0,
     @SerialName("offset") val offset: Int = 0,
     @SerialName("limit") val limit: Int = 50,
-    @SerialName("has_more") val hasMore: Boolean = false
+    @SerialName("has_more") val hasMore: Boolean = false,
+    @SerialName("seed") val seed: String? = null
+)
+
+@Serializable
+data class CatalogDiscoverSectionDto(
+    @SerialName("id") val id: String,
+    @SerialName("title") val title: String = "",
+    @SerialName("kind") val kind: String = "",
+    @SerialName("items") val items: List<CatalogVideoItemDto> = emptyList()
+)
+
+@Serializable
+data class CatalogDiscoverResponseDto(
+    @SerialName("seed") val seed: String? = null,
+    @SerialName("sections") val sections: List<CatalogDiscoverSectionDto> = emptyList()
 )
 
 @Serializable

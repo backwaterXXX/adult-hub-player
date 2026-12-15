@@ -185,7 +185,7 @@ private fun MovieCardMetadata(item: TvItem) {
             fontWeight = FontWeight.SemiBold
         )
 
-        val meta = buildString {
+        val meta = item.reasons.firstOrNull()?.takeIf { it.isNotBlank() } ?: buildString {
             item.year?.let { append(it) }
             // Telegram items rarely have a production studio, so the source
             // channel keeps the second line informative on the card.
@@ -194,6 +194,8 @@ private fun MovieCardMetadata(item: TvItem) {
                 if (isNotEmpty()) append(" • ")
                 append(studio)
             }
+        }.ifBlank {
+            item.runtimeMinutes?.takeIf { it > 0 }?.let { "${it}m" }.orEmpty()
         }
 
         if (meta.isNotBlank()) {

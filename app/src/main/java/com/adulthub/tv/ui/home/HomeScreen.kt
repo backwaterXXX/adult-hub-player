@@ -298,6 +298,31 @@ fun HomeScreen(
                 }
             }
 
+            // Extra Discovery Rows (from /api/v1/catalog/discover)
+            items(
+                items = state.discoverRows,
+                key = { "discover_${it.categoryId}" }
+            ) { discoverRow ->
+                SectionRow(title = discoverRow.categoryName) {
+                    LazyRow(
+                        modifier = Modifier.focusRestorer(),
+                        contentPadding = PaddingValues(horizontal = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        items(
+                            items = discoverRow.items,
+                            key = { it.id }
+                        ) { item ->
+                            MovieCard(
+                                item = item,
+                                imageUrl = viewModel.getItemImageUrl(item),
+                                onClick = { viewModel.onMovieClicked(item) }
+                            )
+                        }
+                    }
+                }
+            }
+
             // Category Rows (Pkt 11)
             items(
                 items = state.categoryRows,

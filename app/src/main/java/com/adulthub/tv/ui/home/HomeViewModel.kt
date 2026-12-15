@@ -60,6 +60,7 @@ data class HomeUiState(
     val randomSection: SectionState<TvItem> = SectionState(isLoading = true),
     val randomUnwatchedOnly: Boolean = false,
     val performersSection: SectionState<TvPerson> = SectionState(isLoading = true),
+    val discoverRows: List<HomeCategoryRow> = emptyList(),
     val categoryRows: List<HomeCategoryRow> = emptyList(),
     val categoryRowsLoading: Boolean = true,
     val categoryRowsErrorMessage: String? = null,
@@ -100,6 +101,7 @@ class HomeViewModel(
     private var latestJob: kotlinx.coroutines.Job? = null
     private var randomJob: kotlinx.coroutines.Job? = null
     private var performersJob: kotlinx.coroutines.Job? = null
+    private var discoverJob: kotlinx.coroutines.Job? = null
     private var categoryRowsJob: kotlinx.coroutines.Job? = null
     private var surpriseMeInFlight = false
 
@@ -112,6 +114,10 @@ class HomeViewModel(
                         watchHistorySection = state.watchHistorySection.copy(items = filterExcluded(state.watchHistorySection.items, excluded)),
                         latestSection = state.latestSection.copy(items = filterExcluded(state.latestSection.items, excluded)),
                         randomSection = state.randomSection.copy(items = filterExcluded(state.randomSection.items, excluded)),
+                        discoverRows = state.discoverRows.mapNotNull { row ->
+                            val items = filterExcluded(row.items, excluded)
+                            if (items.isEmpty()) null else row.copy(items = items)
+                        },
                         categoryRows = state.categoryRows.mapNotNull { row ->
                             val items = filterExcluded(row.items, excluded)
                             if (items.isEmpty()) null else row.copy(items = items)
@@ -157,7 +163,57 @@ class HomeViewModel(
         loadWatchHistory()
         loadLatest()
         loadRandom()
+        loadDiscoverSections()
         loadPerformers()
+    }
+
+    private fun loadDiscoverSections() {
+        discoverJob?.cancel()
+        discoverJob = viewModelScope.launch {
+            val baseUrl = clientManager.currentServerUrl.orEmpty()
+            val discover = libraryRepository.getDiscoverSections(limitPerSection = 12).getOrNull()
+                ?: return@launch
+            ensureActive()
+            if (discover.sections.isEmpty()) return@launch
+
+            val extraRows = mutableListOf<HomeCategoryRow>()
+            var continueWatching: List<TvItem>? = null
+            var discoverNew: List<TvItem>? = null
+
+            for (sec in discover.sections) {
+                val mapped = filterExcluded(sec.items.map { it.toTvItem(baseUrl) })
+                when (sec.id) {
+                    "continue_watching" -> continueWatching = mapped
+                    "recently_added" -> Unit
+                    "discover_new" -> discoverNew = mapped
+                    else -> if (mapped.isNotEmpty()) {
+                        extraRows.add(
+                            HomeCategoryRow(
+                                categoryId = sec.id,
+                                categoryName = sec.title,
+                                items = mapped
+                            )
+                        )
+                    }
+                }
+            }
+
+            _uiState.update { state ->
+                state.copy(
+                    watchHistorySection = if (!continueWatching.isNullOrEmpty()) {
+                        SectionState(items = continueWatching, isLoading = false)
+                    } else {
+                        state.watchHistorySection
+                    },
+                    randomSection = if (!discoverNew.isNullOrEmpty()) {
+                        SectionState(items = discoverNew, isLoading = false)
+                    } else {
+                        state.randomSection
+                    },
+                    discoverRows = extraRows
+                )
+            }
+        }
     }
 
     fun loadWatchHistory() {
@@ -205,12 +261,16 @@ class HomeViewModel(
         }
     }
 
-    fun loadRandom() {
+    fun loadRandom(refresh: Boolean = false) {
         randomJob?.cancel()
         randomJob = viewModelScope.launch {
             _uiState.update { it.copy(randomSection = it.randomSection.copy(isLoading = true, errorMessage = null)) }
             val filters = if (_uiState.value.randomUnwatchedOnly) setOf(ItemFilter.IS_UNPLAYED) else emptySet()
-            val result = libraryRepository.getRandomItems(limit = 20, filters = filters)
+            val result = if (refresh) {
+                libraryRepository.getRandomItemsWithSeed(limit = 20, filters = filters, refresh = true)
+            } else {
+                libraryRepository.getRandomItems(limit = 20, filters = filters)
+            }
             _uiState.update { state ->
                 result.fold(
                     onSuccess = { items ->

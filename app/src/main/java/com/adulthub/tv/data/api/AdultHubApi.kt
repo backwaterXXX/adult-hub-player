@@ -54,8 +54,17 @@ interface AdultHubApi {
         @Query("is_favorite") isFavorite: Boolean? = null,
         @Query("hidden_only") hiddenOnly: Boolean? = null,
         @Query("unwatched_only") unwatchedOnly: Boolean? = null,
-        @Query("exclude_video_id") excludeVideoId: String? = null
+        @Query("exclude_video_id") excludeVideoId: String? = null,
+        @Query("seed") seed: String? = null,
+        @Query("refresh") refresh: Boolean? = null
     ): CatalogVideoListResponseDto
+
+    @GET("api/v1/catalog/discover")
+    suspend fun getDiscover(
+        @Query("limit_per_section") limitPerSection: Int = 12,
+        @Query("seed") seed: String? = null,
+        @Query("refresh") refresh: Boolean = false
+    ): CatalogDiscoverResponseDto
 
     @GET("api/v1/catalog/videos/{video_id}/similar")
     suspend fun getSimilarVideos(@Path("video_id") videoId: String, @Query("limit") limit: Int): CatalogVideoListResponseDto

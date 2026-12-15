@@ -192,7 +192,7 @@ class LibraryRepositoryTest {
             ),
             totalCount = 1
         )
-        coEvery { mockApi.getVideos(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns mockResponse
+        coEvery { mockApi.getVideos(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns mockResponse
 
         val result = repository.getRandomItem(excludeItemId = "video-exclude-me")
         assertTrue(result.isSuccess)
@@ -239,7 +239,7 @@ class LibraryRepositoryTest {
             ),
             totalCount = 2
         )
-        coEvery { mockApi.getVideos(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns mockResponse
+        coEvery { mockApi.getVideos(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns mockResponse
 
         val result = repository.getItems(filters = setOf(ItemFilter.IS_UNPLAYED))
         assertTrue(result.isSuccess)
@@ -325,7 +325,7 @@ class LibraryRepositoryTest {
             ),
             totalCount = 2
         )
-        coEvery { mockApi.getVideos(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns mockResponse
+        coEvery { mockApi.getVideos(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns mockResponse
 
         val result = repository.getRandomItems(limit = 10, filters = setOf(ItemFilter.IS_UNPLAYED))
         assertTrue(result.isSuccess)
