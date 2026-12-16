@@ -1,6 +1,7 @@
 package com.adulthub.tv.ui.home
 
 import android.app.Application
+import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.CatalogDiscoverResponseDto
 import com.adulthub.tv.data.api.CatalogDiscoverSectionDto
@@ -22,6 +23,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -53,8 +55,12 @@ class B17StateAndFocusTest {
 
     @After
     fun tearDown() {
-        createdViewModels.forEach { it.resetForAccountChange() }
+        createdViewModels.forEach {
+            it.resetForAccountChange()
+            it.viewModelScope.cancel()
+        }
         createdViewModels.clear()
+        testDispatcher.scheduler.advanceUntilIdle()
         Dispatchers.resetMain()
     }
 
@@ -77,11 +83,9 @@ class B17StateAndFocusTest {
             telegramProgressStore = mockk<TelegramProgressStore>(relaxed = true),
             accountKeyProvider = mockk<AccountKeyProvider>(relaxed = true)
         ) {
-            override suspend fun getLatestItems(parentId: String?, limit: Int): Result<List<TvItem>> =
-                Result.success(listOf(TvItem(id = "v-latest", title = "Latest")))
+            override suspend fun getLatestItems(parentId: String?, limit: Int): Result<List<TvItem>> = Result.success(listOf(TvItem(id = "v-latest", title = "Latest")))
 
-            override suspend fun getRandomItems(parentId: String?, limit: Int, filters: Set<ItemFilter>): Result<List<TvItem>> =
-                Result.success(listOf(TvItem(id = "v-rand", title = "Random")))
+            override suspend fun getRandomItems(parentId: String?, limit: Int, filters: Set<ItemFilter>): Result<List<TvItem>> = Result.success(listOf(TvItem(id = "v-rand", title = "Random")))
 
             override suspend fun getRandomItemsWithSeed(
                 parentId: String?,
@@ -91,8 +95,7 @@ class B17StateAndFocusTest {
                 refresh: Boolean
             ): Result<List<TvItem>> = Result.success(listOf(TvItem(id = "v-rand-new", title = "Refreshed Random")))
 
-            override suspend fun getDiscoverSections(limitPerSection: Int, seed: String?, refresh: Boolean): Result<CatalogDiscoverResponseDto> =
-                discoverResult
+            override suspend fun getDiscoverSections(limitPerSection: Int, seed: String?, refresh: Boolean): Result<CatalogDiscoverResponseDto> = discoverResult
 
             override suspend fun getGenres(parentId: String?, limit: Int): Result<List<TvCategory>> = Result.success(emptyList())
         }
@@ -224,20 +227,24 @@ class B17StateAndFocusTest {
             telegramProgressStore = mockk<TelegramProgressStore>(relaxed = true),
             accountKeyProvider = mockk<AccountKeyProvider>(relaxed = true)
         ) {
-            override suspend fun getLatestItems(parentId: String?, limit: Int): Result<List<TvItem>> =
-                Result.success(emptyList())
+            override suspend fun getLatestItems(parentId: String?, limit: Int): Result<List<TvItem>> = Result.success(emptyList())
 
-            override suspend fun getRandomItems(parentId: String?, limit: Int, filters: Set<ItemFilter>): Result<List<TvItem>> =
-                Result.success(emptyList())
+            override suspend fun getRandomItems(parentId: String?, limit: Int, filters: Set<ItemFilter>): Result<List<TvItem>> = Result.success(listOf(TvItem(id = "v-rand", title = "Random")))
 
-            override suspend fun getDiscoverSections(limitPerSection: Int, seed: String?, refresh: Boolean): Result<CatalogDiscoverResponseDto> =
-                gate.await()
+            override suspend fun getRandomItemsWithSeed(
+                parentId: String?,
+                limit: Int,
+                filters: Set<ItemFilter>,
+                seed: String?,
+                refresh: Boolean
+            ): Result<List<TvItem>> = Result.success(emptyList())
+
+            override suspend fun getDiscoverSections(limitPerSection: Int, seed: String?, refresh: Boolean): Result<CatalogDiscoverResponseDto> = gate.await()
 
             override suspend fun getGenres(parentId: String?, limit: Int): Result<List<TvCategory>> = Result.success(emptyList())
         }
         val fakePersonRepo = object : PersonRepository(clientManager, mockk(relaxed = true), settingsDataStore) {
-            override suspend fun getPersons(parentId: String?, startIndex: Int, limit: Int, searchTerm: String?, nameStartsWith: String?): Result<List<TvPerson>> =
-                Result.success(emptyList())
+            override suspend fun getPersons(parentId: String?, startIndex: Int, limit: Int, searchTerm: String?, nameStartsWith: String?): Result<List<TvPerson>> = Result.success(emptyList())
         }
         val fakeAuthRepo = mockk<AuthRepository>(relaxed = true)
         every { fakeAuthRepo.authState } returns authFlow

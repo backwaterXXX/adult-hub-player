@@ -108,6 +108,7 @@ class HomeViewModel(
     private var discoverJob: kotlinx.coroutines.Job? = null
     private var categoryRowsJob: kotlinx.coroutines.Job? = null
     private var surpriseMeInFlight = false
+
     @Volatile
     private var loadEpoch: Long = 0L
     private var activeAccountKey: Pair<String, String>? = null
@@ -166,6 +167,7 @@ class HomeViewModel(
                             activeAccountKey = null
                             resetForAccountChange()
                         }
+
                         is AuthState.Authenticated -> {
                             val key = auth.userId to auth.serverUrl
                             if (activeAccountKey != null && activeAccountKey != key) {
@@ -177,6 +179,7 @@ class HomeViewModel(
                                 activeAccountKey = key
                             }
                         }
+
                         else -> Unit
                     }
                 }
@@ -249,8 +252,11 @@ class HomeViewModel(
                 .filter { seenIds.add(it.id) }
             when (sec.id) {
                 "continue_watching" -> continueWatching = mapped
+
                 "recently_added" -> recentlyAdded = mapped
+
                 "discover_new" -> discoverNew = mapped
+
                 else -> if (mapped.isNotEmpty()) {
                     extraRows.add(HomeCategoryRow(sec.id, sec.title, mapped))
                 }
