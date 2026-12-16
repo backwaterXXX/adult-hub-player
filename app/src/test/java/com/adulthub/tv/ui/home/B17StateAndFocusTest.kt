@@ -108,6 +108,8 @@ class B17StateAndFocusTest {
                 searchTerm: String?,
                 nameStartsWith: String?
             ): Result<List<TvPerson>> = Result.success(emptyList())
+
+            override suspend fun getRandomPersonsWithPhotos(limit: Int): Result<List<TvPerson>> = Result.success(emptyList())
         }
 
         return HomeViewModel(
@@ -245,6 +247,8 @@ class B17StateAndFocusTest {
         }
         val fakePersonRepo = object : PersonRepository(clientManager, mockk(relaxed = true), settingsDataStore) {
             override suspend fun getPersons(parentId: String?, startIndex: Int, limit: Int, searchTerm: String?, nameStartsWith: String?): Result<List<TvPerson>> = Result.success(emptyList())
+
+            override suspend fun getRandomPersonsWithPhotos(limit: Int): Result<List<TvPerson>> = Result.success(emptyList())
         }
         val fakeAuthRepo = mockk<AuthRepository>(relaxed = true)
         every { fakeAuthRepo.authState } returns authFlow
