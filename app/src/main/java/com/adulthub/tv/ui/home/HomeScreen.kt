@@ -57,6 +57,52 @@ import com.adulthub.tv.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import org.koin.androidx.compose.koinViewModel
 
+private suspend fun restoreHistoryCardFocus(
+    targetId: String?,
+    items: List<TvItem>,
+    rowState: androidx.compose.foundation.lazy.LazyListState,
+    requesters: Map<String, FocusRequester>,
+    homeFocusRequester: FocusRequester
+) {
+    if (targetId == null) return
+    val index = items.indexOfFirst { it.id == targetId }
+    if (index >= 0) {
+        rowState.scrollToItem(index)
+        delay(150L)
+        runCatching { requesters[targetId]?.requestFocus() }
+    } else if (items.isNotEmpty()) {
+        val fallbackId = items.first().id
+        rowState.scrollToItem(0)
+        delay(150L)
+        runCatching { requesters[fallbackId]?.requestFocus() }
+    } else {
+        runCatching { homeFocusRequester.requestFocus() }
+    }
+}
+
+private suspend fun restoreDiscoverCardFocus(
+    sectionId: String?,
+    targetId: String?,
+    rows: List<HomeCategoryRow>,
+    rowStates: Map<String, androidx.compose.foundation.lazy.LazyListState>,
+    requesters: Map<String, FocusRequester>,
+    homeFocusRequester: FocusRequester
+) {
+    if (sectionId == null || targetId == null) return
+    val row = rows.firstOrNull { it.categoryId == sectionId }
+    if (row == null || row.items.isEmpty()) {
+        runCatching { homeFocusRequester.requestFocus() }
+        return
+    }
+    val rowState = rowStates[sectionId]
+    val index = row.items.indexOfFirst { it.id == targetId }
+    val resolvedIndex = if (index >= 0) index else 0
+    val resolvedId = if (index >= 0) targetId else row.items.first().id
+    rowState?.scrollToItem(resolvedIndex)
+    delay(150L)
+    runCatching { requesters["${sectionId}_$resolvedId"]?.requestFocus() }
+}
+
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 fun HomeScreen(
@@ -112,46 +158,26 @@ fun HomeScreen(
     ) {
         if (!pendingHistoryFocusRestore || state.watchHistorySection.isLoading) return@LaunchedEffect
         pendingHistoryFocusRestore = false
-        val targetId = historyFocusedItemId ?: return@LaunchedEffect
-        val items = state.watchHistorySection.items
-        val index = items.indexOfFirst { it.id == targetId }
-        if (index >= 0) {
-            historyRowState.scrollToItem(index)
-            delay(150L)
-            runCatching { historyCardRequesters[targetId]?.requestFocus() }
-        } else if (items.isNotEmpty()) {
-            // Focused item left history (e.g. finished watching or hidden); land on first available card.
-            val fallbackId = items.first().id
-            historyRowState.scrollToItem(0)
-            delay(150L)
-            runCatching { historyCardRequesters[fallbackId]?.requestFocus() }
-        } else {
-            runCatching { homeFocusRequester.requestFocus() }
-        }
+        restoreHistoryCardFocus(
+            targetId = historyFocusedItemId,
+            items = state.watchHistorySection.items,
+            rowState = historyRowState,
+            requesters = historyCardRequesters,
+            homeFocusRequester = homeFocusRequester
+        )
     }
 
     LaunchedEffect(pendingDiscoverFocusRestore, state.discoverRows) {
         if (!pendingDiscoverFocusRestore) return@LaunchedEffect
         pendingDiscoverFocusRestore = false
-        val secId = discoverFocusedSectionId ?: return@LaunchedEffect
-        val targetId = discoverFocusedItemId ?: return@LaunchedEffect
-        val row = state.discoverRows.firstOrNull { it.categoryId == secId }
-        if (row == null || row.items.isEmpty()) {
-            runCatching { homeFocusRequester.requestFocus() }
-            return@LaunchedEffect
-        }
-        val rowState = discoverRowStates[secId]
-        val index = row.items.indexOfFirst { it.id == targetId }
-        if (index >= 0) {
-            rowState?.scrollToItem(index)
-            delay(150L)
-            runCatching { discoverCardRequesters["${secId}_$targetId"]?.requestFocus() }
-        } else {
-            val fallbackId = row.items.first().id
-            rowState?.scrollToItem(0)
-            delay(150L)
-            runCatching { discoverCardRequesters["${secId}_$fallbackId"]?.requestFocus() }
-        }
+        restoreDiscoverCardFocus(
+            sectionId = discoverFocusedSectionId,
+            targetId = discoverFocusedItemId,
+            rows = state.discoverRows,
+            rowStates = discoverRowStates,
+            requesters = discoverCardRequesters,
+            homeFocusRequester = homeFocusRequester
+        )
     }
 
     LaunchedEffect(viewModel) {

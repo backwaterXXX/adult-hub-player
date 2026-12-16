@@ -228,62 +228,64 @@ class HomeViewModel(
                 return@launch
             }
             val discover = discoverResult.getOrNull() ?: return@launch
-            if (discover.sections.isEmpty()) return@launch
-
-            val extraRows = mutableListOf<HomeCategoryRow>()
-            var continueWatching: List<TvItem>? = null
-            var recentlyAdded: List<TvItem>? = null
-            var discoverNew: List<TvItem>? = null
-            val seenIds = mutableSetOf<String>()
-
-            for (sec in discover.sections) {
-                val mapped = filterExcluded(sec.items.map { it.toTvItem(baseUrl) })
-                    .filter { seenIds.add(it.id) }
-                when (sec.id) {
-                    "continue_watching" -> continueWatching = mapped
-                    "recently_added" -> recentlyAdded = mapped
-                    "discover_new" -> discoverNew = mapped
-                    else -> if (mapped.isNotEmpty()) {
-                        extraRows.add(
-                            HomeCategoryRow(
-                                categoryId = sec.id,
-                                categoryName = sec.title,
-                                items = mapped
-                            )
-                        )
-                    }
-                }
-            }
-
-            _uiState.update { state ->
-                val resolvedHistory = if (!continueWatching.isNullOrEmpty()) continueWatching else state.watchHistorySection.items
-                val resolvedLatest = if (!recentlyAdded.isNullOrEmpty()) recentlyAdded else state.latestSection.items
-                val resolvedRandom = if (!discoverNew.isNullOrEmpty()) discoverNew else state.randomSection.items
-                val primaryIds = (resolvedHistory + resolvedLatest + resolvedRandom).mapTo(mutableSetOf()) { it.id }
-                val dedupedExtraRows = extraRows.mapNotNull { row ->
-                    val filtered = row.items.filter { it.id !in primaryIds }
-                    if (filtered.isEmpty()) null else row.copy(items = filtered)
-                }
-                state.copy(
-                    watchHistorySection = if (!continueWatching.isNullOrEmpty()) {
-                        SectionState(items = continueWatching, isLoading = false)
-                    } else {
-                        state.watchHistorySection
-                    },
-                    latestSection = if (!recentlyAdded.isNullOrEmpty()) {
-                        SectionState(items = recentlyAdded, isLoading = false)
-                    } else {
-                        state.latestSection
-                    },
-                    randomSection = if (!discoverNew.isNullOrEmpty()) {
-                        SectionState(items = discoverNew, isLoading = false)
-                    } else {
-                        state.randomSection
-                    },
-                    discoverRows = dedupedExtraRows
-                )
+            if (discover.sections.isNotEmpty()) {
+                applyDiscoverSections(discover.sections, baseUrl)
             }
         }
+    }
+
+    private fun applyDiscoverSections(
+        sections: List<com.adulthub.tv.data.api.CatalogDiscoverSectionDto>,
+        baseUrl: String
+    ) {
+        val extraRows = mutableListOf<HomeCategoryRow>()
+        var continueWatching: List<TvItem>? = null
+        var recentlyAdded: List<TvItem>? = null
+        var discoverNew: List<TvItem>? = null
+        val seenIds = mutableSetOf<String>()
+
+        for (sec in sections) {
+            val mapped = filterExcluded(sec.items.map { it.toTvItem(baseUrl) })
+                .filter { seenIds.add(it.id) }
+            when (sec.id) {
+                "continue_watching" -> continueWatching = mapped
+                "recently_added" -> recentlyAdded = mapped
+                "discover_new" -> discoverNew = mapped
+                else -> if (mapped.isNotEmpty()) {
+                    extraRows.add(HomeCategoryRow(sec.id, sec.title, mapped))
+                }
+            }
+        }
+
+        _uiState.update { state ->
+            mergeDiscoverState(state, continueWatching, recentlyAdded, discoverNew, extraRows)
+        }
+    }
+
+    private fun mergeDiscoverState(
+        state: HomeUiState,
+        continueWatching: List<TvItem>?,
+        recentlyAdded: List<TvItem>?,
+        discoverNew: List<TvItem>?,
+        extraRows: List<HomeCategoryRow>
+    ): HomeUiState {
+        val resolvedHistory = continueWatching?.takeIf { it.isNotEmpty() } ?: state.watchHistorySection.items
+        val resolvedLatest = recentlyAdded?.takeIf { it.isNotEmpty() } ?: state.latestSection.items
+        val resolvedRandom = discoverNew?.takeIf { it.isNotEmpty() } ?: state.randomSection.items
+        val primaryIds = (resolvedHistory + resolvedLatest + resolvedRandom).mapTo(mutableSetOf()) { it.id }
+        val dedupedExtraRows = extraRows.mapNotNull { row ->
+            val filtered = row.items.filter { it.id !in primaryIds }
+            if (filtered.isEmpty()) null else row.copy(items = filtered)
+        }
+        return state.copy(
+            watchHistorySection = continueWatching?.takeIf { it.isNotEmpty() }
+                ?.let { SectionState(items = it, isLoading = false) } ?: state.watchHistorySection,
+            latestSection = recentlyAdded?.takeIf { it.isNotEmpty() }
+                ?.let { SectionState(items = it, isLoading = false) } ?: state.latestSection,
+            randomSection = discoverNew?.takeIf { it.isNotEmpty() }
+                ?.let { SectionState(items = it, isLoading = false) } ?: state.randomSection,
+            discoverRows = dedupedExtraRows
+        )
     }
 
     fun resetForAccountChange() {
