@@ -70,7 +70,7 @@ class HomeViewModelTest {
 
     @After
     fun tearDown() {
-        testDispatcher.scheduler.runCurrent()
+        testDispatcher.scheduler.advanceUntilIdle()
         Dispatchers.resetMain()
     }
 
@@ -364,6 +364,23 @@ class HomeViewModelTest {
             limit: Int,
             filters: Set<ItemFilter>
         ): Result<List<TvItem>> = randomResult
+
+        override suspend fun getRandomItemsWithSeed(
+            parentId: String?,
+            limit: Int,
+            filters: Set<ItemFilter>,
+            seed: String?,
+            refresh: Boolean
+        ): Result<List<TvItem>> = randomResult
+
+        override suspend fun getDiscoverSections(
+            limitPerSection: Int,
+            seed: String?,
+            refresh: Boolean
+        ): Result<com.adulthub.tv.data.api.CatalogDiscoverResponseDto> = Result.success(
+            com.adulthub.tv.data.api.CatalogDiscoverResponseDto()
+        )
+
         override suspend fun getRandomItem(parentId: String?, excludeItemId: String?): Result<TvItem?> = singleRandomResult
     }
 
