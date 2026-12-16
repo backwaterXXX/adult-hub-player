@@ -85,7 +85,7 @@ private suspend fun restoreDiscoverCardFocus(
     targetId: String?,
     rows: List<HomeCategoryRow>,
     rowStates: Map<String, androidx.compose.foundation.lazy.LazyListState>,
-    requesters: Map<String, FocusRequester>,
+    requesters: Map<Pair<String, String>, FocusRequester>,
     homeFocusRequester: FocusRequester
 ) {
     if (sectionId == null || targetId == null) return
@@ -100,7 +100,7 @@ private suspend fun restoreDiscoverCardFocus(
     val resolvedId = if (index >= 0) targetId else row.items.first().id
     rowState?.scrollToItem(resolvedIndex)
     delay(150L)
-    runCatching { requesters["${sectionId}_$resolvedId"]?.requestFocus() }
+    runCatching { requesters[sectionId to resolvedId]?.requestFocus() }
 }
 
 @Composable
@@ -130,10 +130,19 @@ fun HomeScreen(
     var historyFocusedItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingHistoryFocusRestore by remember { mutableStateOf(false) }
     val discoverRowStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
-    val discoverCardRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val discoverCardRequesters = remember { mutableMapOf<Pair<String, String>, FocusRequester>() }
     var discoverFocusedSectionId by rememberSaveable { mutableStateOf<String?>(null) }
     var discoverFocusedItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDiscoverFocusRestore by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.discoverRows) {
+        val activeSectionIds = state.discoverRows.mapTo(mutableSetOf()) { it.categoryId }
+        val activeCardKeys = state.discoverRows.flatMapTo(mutableSetOf()) { row ->
+            row.items.map { item -> row.categoryId to item.id }
+        }
+        discoverRowStates.keys.retainAll(activeSectionIds)
+        discoverCardRequesters.keys.retainAll(activeCardKeys)
+    }
 
     LaunchedEffect(isCurrentDestination) {
         if (isCurrentDestination) {
@@ -385,8 +394,10 @@ fun HomeScreen(
                             items = discoverRow.items,
                             key = { it.id }
                         ) { item ->
-                            val reqKey = "${discoverRow.categoryId}_${item.id}"
-                            val cardRequester = discoverCardRequesters.getOrPut(reqKey) { FocusRequester() }
+                            val reqKey = discoverRow.categoryId to item.id
+                            val cardRequester = remember(reqKey) {
+                                discoverCardRequesters.getOrPut(reqKey) { FocusRequester() }
+                            }
                             MovieCard(
                                 item = item,
                                 imageUrl = viewModel.getItemImageUrl(item),

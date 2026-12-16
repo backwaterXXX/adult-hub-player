@@ -335,8 +335,7 @@ open class LibraryRepository(
         }
         var items = applyPlayedFilter(pool, filters)
         if (items.isEmpty() && totalCount > 50) {
-            val fallback = initial.items.map { it.toTvItem(baseUrl) }
-            items = if (filters.contains(ItemFilter.IS_UNPLAYED)) fallback.filter { !it.isPlayed } else fallback
+            items = applyPlayedFilter(initial.items.map { it.toTvItem(baseUrl) }, filters)
         }
         return items.shuffled().take(limit)
     }

@@ -65,7 +65,8 @@ class B17StateAndFocusTest {
     }
 
     private fun buildHomeViewModel(
-        discoverResult: Result<CatalogDiscoverResponseDto>
+        discoverResult: Result<CatalogDiscoverResponseDto>,
+        authFlow: MutableStateFlow<AuthState>? = null
     ): HomeViewModel {
         val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
         every { settingsDataStore.excludedTags } returns flowOf(emptySet())
@@ -112,11 +113,16 @@ class B17StateAndFocusTest {
             override suspend fun getRandomPersonsWithPhotos(limit: Int): Result<List<TvPerson>> = Result.success(emptyList())
         }
 
+        val fakeAuthRepo = authFlow?.let { flow ->
+            mockk<AuthRepository>(relaxed = true).also { every { it.authState } returns flow }
+        }
+
         return HomeViewModel(
             libraryRepository = fakeLibraryRepo,
             personRepository = fakePersonRepo,
             settingsDataStore = settingsDataStore,
             clientManager = clientManager,
+            authRepository = fakeAuthRepo,
             context = mockk<Application>(relaxed = true)
         ).also { createdViewModels.add(it) }
     }
@@ -284,5 +290,124 @@ class B17StateAndFocusTest {
         advanceUntilIdle()
 
         assertTrue("Stale discoverRows must not reappear after logout", vm.uiState.value.discoverRows.isEmpty())
+    }
+
+    @Test
+    fun `re-login after NotAuthenticated reloads Home sections instead of staying empty`() = runTest(testDispatcher) {
+        val authFlow = MutableStateFlow<AuthState>(AuthState.NotAuthenticated)
+        val vm = buildHomeViewModel(
+            authFlow = authFlow,
+            discoverResult = Result.success(
+                CatalogDiscoverResponseDto(
+                    seed = "login-seed",
+                    sections = listOf(
+                        CatalogDiscoverSectionDto(
+                            id = "long_films",
+                            title = "Long Films",
+                            items = listOf(CatalogVideoItemDto(id = "long-1", title = "Long Movie"))
+                        )
+                    )
+                )
+            )
+        )
+        advanceUntilIdle()
+        assertTrue("Logged-out state should start empty", vm.uiState.value.latestSection.items.isEmpty())
+
+        authFlow.value = AuthState.Authenticated(
+            serverUrl = "https://hub.example",
+            serverName = "Hub",
+            accessToken = "tok-login",
+            username = "userA",
+            userId = "uA"
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf("v-latest"), vm.uiState.value.latestSection.items.map { it.id })
+        assertEquals(listOf("long-1"), vm.uiState.value.discoverRows.first().items.map { it.id })
+    }
+
+    @Test
+    fun `late discover_new does not overwrite filtered randomSection when randomUnwatchedOnly is active`() = runTest(testDispatcher) {
+        val gate = CompletableDeferred<Result<CatalogDiscoverResponseDto>>()
+        val authFlow = MutableStateFlow<AuthState>(
+            AuthState.Authenticated(
+                serverUrl = "https://hub.example",
+                serverName = "Hub",
+                accessToken = "tok-a",
+                username = "userA",
+                userId = "uA"
+            )
+        )
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        every { settingsDataStore.excludedTags } returns flowOf(emptySet())
+        every { settingsDataStore.selectedHomeCategoryIds } returns flowOf(emptySet())
+        every { settingsDataStore.selectedLibraryId } returns flowOf("lib-1")
+        coEvery { settingsDataStore.getSavedLibraryName() } returns "Main"
+
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        every { clientManager.currentServerUrl } returns "https://hub.example"
+        every { clientManager.getApiOrNull() } returns null
+
+        val fakeLibraryRepo = object : LibraryRepository(
+            clientManager = clientManager,
+            settingsDataStore = settingsDataStore,
+            telegramProgressStore = mockk<TelegramProgressStore>(relaxed = true),
+            accountKeyProvider = mockk<AccountKeyProvider>(relaxed = true)
+        ) {
+            override suspend fun getLatestItems(parentId: String?, limit: Int): Result<List<TvItem>> = Result.success(emptyList())
+
+            override suspend fun getRandomItems(parentId: String?, limit: Int, filters: Set<ItemFilter>): Result<List<TvItem>> = Result.success(listOf(TvItem(id = "unwatched-1", title = "Unwatched", isPlayed = false)))
+
+            override suspend fun getRandomItemsWithSeed(
+                parentId: String?,
+                limit: Int,
+                filters: Set<ItemFilter>,
+                seed: String?,
+                refresh: Boolean
+            ): Result<List<TvItem>> = Result.success(listOf(TvItem(id = "unwatched-1", title = "Unwatched", isPlayed = false)))
+
+            override suspend fun getDiscoverSections(limitPerSection: Int, seed: String?, refresh: Boolean): Result<CatalogDiscoverResponseDto> = gate.await()
+
+            override suspend fun getGenres(parentId: String?, limit: Int): Result<List<TvCategory>> = Result.success(emptyList())
+        }
+        val fakePersonRepo = object : PersonRepository(clientManager, mockk(relaxed = true), settingsDataStore) {
+            override suspend fun getPersons(parentId: String?, startIndex: Int, limit: Int, searchTerm: String?, nameStartsWith: String?): Result<List<TvPerson>> = Result.success(emptyList())
+
+            override suspend fun getRandomPersonsWithPhotos(limit: Int): Result<List<TvPerson>> = Result.success(emptyList())
+        }
+        val fakeAuthRepo = mockk<AuthRepository>(relaxed = true)
+        every { fakeAuthRepo.authState } returns authFlow
+
+        val vm = HomeViewModel(
+            libraryRepository = fakeLibraryRepo,
+            personRepository = fakePersonRepo,
+            settingsDataStore = settingsDataStore,
+            clientManager = clientManager,
+            authRepository = fakeAuthRepo,
+            context = mockk<Application>(relaxed = true)
+        ).also { createdViewModels.add(it) }
+
+        testDispatcher.scheduler.runCurrent()
+        vm.toggleRandomUnwatchedOnly()
+        testDispatcher.scheduler.runCurrent()
+
+        gate.complete(
+            Result.success(
+                CatalogDiscoverResponseDto(
+                    seed = "late",
+                    sections = listOf(
+                        CatalogDiscoverSectionDto(
+                            id = "discover_new",
+                            title = "Discover New",
+                            items = listOf(CatalogVideoItemDto(id = "watched-overwrite", title = "Watched"))
+                        )
+                    )
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.randomUnwatchedOnly)
+        assertEquals(listOf("unwatched-1"), vm.uiState.value.randomSection.items.map { it.id })
     }
 }

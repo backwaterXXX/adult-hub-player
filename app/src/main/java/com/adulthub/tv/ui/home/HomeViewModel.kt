@@ -111,7 +111,20 @@ class HomeViewModel(
 
     @Volatile
     private var loadEpoch: Long = 0L
+
+    @Volatile
+    private var watchHistoryEpoch: Long = 0L
+
+    @Volatile
+    private var latestEpoch: Long = 0L
+
+    @Volatile
+    private var randomEpoch: Long = 0L
+
+    @Volatile
+    private var discoverEpoch: Long = 0L
     private var activeAccountKey: Pair<String, String>? = null
+    private var sawUnauthenticated: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -165,18 +178,19 @@ class HomeViewModel(
                     when (auth) {
                         is AuthState.NotAuthenticated -> {
                             activeAccountKey = null
+                            sawUnauthenticated = true
                             resetForAccountChange()
                         }
 
                         is AuthState.Authenticated -> {
                             val key = auth.userId to auth.serverUrl
-                            if (activeAccountKey != null && activeAccountKey != key) {
-                                activeAccountKey = key
+                            val needsReload = sawUnauthenticated || (activeAccountKey != null && activeAccountKey != key)
+                            sawUnauthenticated = false
+                            activeAccountKey = key
+                            if (needsReload) {
                                 resetForAccountChange()
                                 loadAll()
                                 requestCategoryRows(settingsDataStore.selectedHomeCategoryIds.firstOrNull())
-                            } else {
-                                activeAccountKey = key
                             }
                         }
 
@@ -213,33 +227,50 @@ class HomeViewModel(
     private fun loadDiscoverSections() {
         discoverJob?.cancel()
         val epoch = loadEpoch
+        val dEpoch = ++discoverEpoch
+        val historyAtStart = watchHistoryEpoch
+        val latestAtStart = latestEpoch
+        val randomAtStart = randomEpoch
         discoverJob = viewModelScope.launch {
             val baseUrl = clientManager.currentServerUrl.orEmpty()
             val discoverResult = libraryRepository.getDiscoverSections(limitPerSection = 12)
             ensureActive()
-            if (epoch != loadEpoch) return@launch
+            if (epoch != loadEpoch || dEpoch != discoverEpoch) return@launch
             val err = discoverResult.exceptionOrNull()
             if (err is HttpException && (err.code() == 401 || err.code() == 403)) {
                 _uiState.update { state ->
-                    state.copy(
-                        latestSection = state.latestSection.copy(
-                            errorMessage = err.userFacingMessage(context, R.string.home_error_latest),
-                            isLoading = false
+                    if (latestEpoch != latestAtStart || state.latestSection.errorMessage != null) {
+                        state
+                    } else {
+                        state.copy(
+                            latestSection = state.latestSection.copy(
+                                errorMessage = err.userFacingMessage(context, R.string.home_error_latest),
+                                isLoading = false
+                            )
                         )
-                    )
+                    }
                 }
                 return@launch
             }
             val discover = discoverResult.getOrNull() ?: return@launch
             if (discover.sections.isNotEmpty()) {
-                applyDiscoverSections(discover.sections, baseUrl)
+                applyDiscoverSections(
+                    sections = discover.sections,
+                    baseUrl = baseUrl,
+                    allowHistoryOverwrite = historyAtStart == watchHistoryEpoch,
+                    allowLatestOverwrite = latestAtStart == latestEpoch,
+                    allowRandomOverwrite = randomAtStart == randomEpoch
+                )
             }
         }
     }
 
     private fun applyDiscoverSections(
         sections: List<com.adulthub.tv.data.api.CatalogDiscoverSectionDto>,
-        baseUrl: String
+        baseUrl: String,
+        allowHistoryOverwrite: Boolean,
+        allowLatestOverwrite: Boolean,
+        allowRandomOverwrite: Boolean
     ) {
         val extraRows = mutableListOf<HomeCategoryRow>()
         var continueWatching: List<TvItem>? = null
@@ -264,7 +295,13 @@ class HomeViewModel(
         }
 
         _uiState.update { state ->
-            mergeDiscoverState(state, continueWatching, recentlyAdded, discoverNew, extraRows)
+            mergeDiscoverState(
+                state = state,
+                continueWatching = continueWatching.takeIf { allowHistoryOverwrite },
+                recentlyAdded = recentlyAdded.takeIf { allowLatestOverwrite },
+                discoverNew = discoverNew.takeIf { allowRandomOverwrite && !state.randomUnwatchedOnly },
+                extraRows = extraRows
+            )
         }
     }
 
@@ -296,6 +333,10 @@ class HomeViewModel(
 
     fun resetForAccountChange() {
         loadEpoch++
+        watchHistoryEpoch++
+        latestEpoch++
+        randomEpoch++
+        discoverEpoch++
         watchHistoryJob?.cancel()
         latestJob?.cancel()
         randomJob?.cancel()
@@ -314,6 +355,7 @@ class HomeViewModel(
     fun loadWatchHistory() {
         watchHistoryJob?.cancel()
         val epoch = loadEpoch
+        val sectionEpoch = ++watchHistoryEpoch
         watchHistoryJob = viewModelScope.launch {
             _uiState.update { it.copy(watchHistorySection = it.watchHistorySection.copy(isLoading = true, errorMessage = null)) }
             val api = clientManager.getApiOrNull()
@@ -322,14 +364,14 @@ class HomeViewModel(
                 api?.getVideos(limit = WatchHistoryStore.MAX_HISTORY_ENTRIES, sort = "last_watched")
             }.getOrNull()
             ensureActive()
-            if (epoch != loadEpoch) return@launch
+            if (epoch != loadEpoch || sectionEpoch != watchHistoryEpoch) return@launch
             if (sharedHistory != null) {
                 val items = filterExcluded(sharedHistory.items.map { it.toTvItem(baseUrl) })
                 _uiState.update { it.copy(watchHistorySection = SectionState(items = items)) }
                 return@launch
             }
             val records = watchHistoryStore?.history?.firstOrNull().orEmpty()
-            if (epoch != loadEpoch) return@launch
+            if (epoch != loadEpoch || sectionEpoch != watchHistoryEpoch) return@launch
             // The local record already carries every field the row shows (position from
             // progressFraction, played flag, poster, runtime), so it maps without a
             // per-record server round-trip. Syncing progress made by other clients is the
@@ -343,10 +385,11 @@ class HomeViewModel(
     fun loadLatest() {
         latestJob?.cancel()
         val epoch = loadEpoch
+        val sectionEpoch = ++latestEpoch
         latestJob = viewModelScope.launch {
             _uiState.update { it.copy(latestSection = it.latestSection.copy(isLoading = true, errorMessage = null)) }
             val result = libraryRepository.getLatestItems(limit = 20)
-            if (epoch != loadEpoch) return@launch
+            if (epoch != loadEpoch || sectionEpoch != latestEpoch) return@launch
             _uiState.update { state ->
                 result.fold(
                     onSuccess = { items ->
@@ -364,6 +407,7 @@ class HomeViewModel(
     fun loadRandom(refresh: Boolean = false) {
         randomJob?.cancel()
         val epoch = loadEpoch
+        val sectionEpoch = ++randomEpoch
         randomJob = viewModelScope.launch {
             _uiState.update { it.copy(randomSection = it.randomSection.copy(isLoading = true, errorMessage = null)) }
             val filters = if (_uiState.value.randomUnwatchedOnly) setOf(ItemFilter.IS_UNPLAYED) else emptySet()
@@ -372,7 +416,7 @@ class HomeViewModel(
             } else {
                 libraryRepository.getRandomItems(limit = 20, filters = filters)
             }
-            if (epoch != loadEpoch) return@launch
+            if (epoch != loadEpoch || sectionEpoch != randomEpoch) return@launch
             _uiState.update { state ->
                 result.fold(
                     onSuccess = { items ->
