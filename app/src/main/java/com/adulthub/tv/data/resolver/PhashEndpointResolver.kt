@@ -28,28 +28,30 @@ enum class PhashApiMode(val id: String) {
  * new contract and is never retried with a second POST.
  */
 internal fun phashApiModeForVersion(version: VersionDiscoveryDto?): PhashApiMode? {
-    val explicitV1 = version?.let { discovery ->
-        val capabilityV1 = discovery.booleanCapability("video_phash") == true ||
-            discovery.booleanCapability("video_phash_v1") == true ||
-            discovery.booleanCapability("video-phash") == true
-        val endpointV1 = discovery.endpoints.keys.any {
-            it.contains("video-phash", ignoreCase = true) || it.contains("video_phash", ignoreCase = true)
-        } ||
-            discovery.endpoints.values.any { it.contains("video-phash", ignoreCase = true) }
-        capabilityV1 || endpointV1
-    } ?: false
-    val parsed = version?.let { parseServerVersion(it.serverVersion) }
-    val atLeast086 = parsed?.let { parts ->
-        val majorPositive = parts.first > 0
-        val newerMinor = parts.first == 0 && parts.second > 8
-        val newerPatch = parts.first == 0 && parts.second == 8 && parts.third >= 6
-        majorPositive || newerMinor || newerPatch
-    } ?: false
     return when {
         version == null -> null
-        explicitV1 -> PhashApiMode.V1
+        hasExplicitPhashV1(version) -> PhashApiMode.V1
+        else -> modeForParsedVersion(parseServerVersion(version.serverVersion))
+    }
+}
+
+private fun hasExplicitPhashV1(version: VersionDiscoveryDto): Boolean {
+    val capabilityV1 = version.booleanCapability("video_phash") == true ||
+        version.booleanCapability("video_phash_v1") == true ||
+        version.booleanCapability("video-phash") == true
+    val endpointV1 = version.endpoints.keys.any {
+        it.contains("video-phash", ignoreCase = true) || it.contains("video_phash", ignoreCase = true)
+    } ||
+        version.endpoints.values.any { it.contains("video-phash", ignoreCase = true) }
+    return capabilityV1 || endpointV1
+}
+
+private fun modeForParsedVersion(parsed: Triple<Int, Int, Int>?): PhashApiMode? {
+    return when {
         parsed == null -> null
-        atLeast086 -> PhashApiMode.V1
+        parsed.first > 0 -> PhashApiMode.V1
+        parsed.second > 8 -> PhashApiMode.V1
+        parsed.second == 8 && parsed.third >= 6 -> PhashApiMode.V1
         else -> PhashApiMode.LEGACY
     }
 }
