@@ -5,7 +5,6 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.R
-import com.adulthub.tv.data.api.PlaybackQualityReportDto
 import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.local.AccountScope
 import com.adulthub.tv.data.local.SessionOwner
@@ -22,8 +21,12 @@ import com.adulthub.tv.data.resolver.VideoVariant
 import com.adulthub.tv.data.resolver.VideoVariantsResult
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.player.PlaybackReporter
+import com.adulthub.tv.player.buildPlaybackQualityV1
+import com.adulthub.tv.player.buildPlaybackQualityV2
+import com.adulthub.tv.player.isPlaybackQualityV2Complete
 import com.adulthub.tv.player.PlaybackTechnicalInfo
 import com.adulthub.tv.ui.components.userFacingMessage
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -31,9 +34,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed interface PlayerUiState {
     data object Loading : PlayerUiState
@@ -143,6 +150,27 @@ class PlayerViewModel(
     /** The active playback request/session whose end was already handled. */
     private var handledEndPlaybackId: Long? = null
     private var handledEndSessionId: Long? = null
+
+    private val progressSequence = AtomicLong(0L)
+    private val progressWrittenSequence = AtomicLong(0L)
+    private val progressWriteMutex = Mutex()
+    private var lastPersistedProgressKey: PersistedProgressKey? = null
+
+    init {
+        accountScope?.let { scope ->
+            viewModelScope.launch {
+                scope.sessionMarker.drop(1).collect {
+                    // The old account's player work must not continue or land in the
+                    // next account; late responses are also rejected by owner identity.
+                    loadItemJob?.cancel()
+                    qualityFetchJob?.cancel()
+                    playbackReporter.cancelForAccountChange()
+                    _reportingSessionId.value = null
+                    playbackQualityReporter.reset()
+                }
+            }
+        }
+    }
 
     /** True when the final write of the current playback finished. */
     private val _finalizationCompleted = MutableStateFlow(false)
@@ -572,9 +600,10 @@ class PlayerViewModel(
         if (finalizingPlaybackId == playbackId || finalizedPlaybackId == playbackId) return
         finalizingPlaybackId = playbackId
         lastPlaybackPositionMs = positionMs
+        val sequence = nextProgressSequence()
         (persistenceScope ?: viewModelScope).launch {
             val stored = runCatching {
-                persistTelegramProgress(ready.item, positionMs, isEnded)
+                persistTelegramProgress(ready.item, positionMs, isEnded, sequence)
             }
             if (stored.isFailure) {
                 Log.w(PERF_TAG, "The final progress write failed")
@@ -624,6 +653,7 @@ class PlayerViewModel(
         if (shouldPersist) {
             finalizingPlaybackId = playbackId
         }
+        val sequence = if (shouldPersist) nextProgressSequence() else 0L
         // The view model scope is cancelled right after this callback, so the persistence work
         // runs in the application scope whenever one is available.
         val scope = persistenceScope
@@ -634,7 +664,7 @@ class PlayerViewModel(
                 stopOwnedSession(positionMs)
                 if (ready != null && shouldPersist) {
                     val stored = runCatching {
-                        persistTelegramProgress(ready.item, positionMs, isEnded = false)
+                        persistTelegramProgress(ready.item, positionMs, isEnded = false, sequence = sequence)
                     }
                     if (stored.isFailure) {
                         Log.w(PERF_TAG, "The final progress write failed")
@@ -670,8 +700,27 @@ class PlayerViewModel(
 
     suspend fun checkpointTelegramProgress(positionMs: Long) {
         val ready = _uiState.value as? PlayerUiState.Ready ?: return
-        persistTelegramProgress(ready.item, positionMs, isEnded = false)
+        val sequence = nextProgressSequence()
+        persistTelegramProgress(ready.item, positionMs, isEnded = false, sequence = sequence)
     }
+
+    /**
+     * Writes the local progress as soon as playback pauses or the app goes to the
+     * background, without waiting for the periodic tick or the final exit.
+     */
+    fun checkpointProgressOnPause(positionMs: Long) {
+        val ready = _uiState.value as? PlayerUiState.Ready ?: return
+        val sequence = nextProgressSequence()
+        val scope = persistenceScope ?: viewModelScope
+        scope.launch {
+            val stored = runCatching {
+                persistTelegramProgress(ready.item, positionMs, isEnded = false, sequence = sequence)
+            }
+            if (stored.isFailure) Log.w(PERF_TAG, "The pause progress write failed")
+        }
+    }
+
+    private fun nextProgressSequence(): Long = progressSequence.incrementAndGet()
 
     /**
      * Writes the progress of a playback.
@@ -679,14 +728,37 @@ class PlayerViewModel(
      * The write uses the account the playback belongs to, so a late write of a
      * finished playback does not land in the account that signed in meanwhile.
      */
-    private suspend fun persistTelegramProgress(item: TvItem, positionMs: Long, isEnded: Boolean) {
-        persistPlaybackProgress(
-            item = item,
-            positionMs = positionMs,
-            isEnded = isEnded,
-            accountKey = playbackOwner?.accountKey,
-            telegramProgressStore = telegramProgressStore
-        )
+    private suspend fun persistTelegramProgress(
+        item: TvItem,
+        positionMs: Long,
+        isEnded: Boolean,
+        sequence: Long? = null
+    ) {
+        val writeSequence = sequence ?: nextProgressSequence()
+        val accountKey = playbackOwner?.accountKey
+        progressWriteMutex.withLock {
+            // A slower older write must never overwrite a newer checkpoint.
+            if (writeSequence < progressWrittenSequence.get()) return@withLock
+            val key = PersistedProgressKey(
+                itemId = item.id,
+                positionMs = positionMs,
+                isEnded = isEnded,
+                accountKey = accountKey
+            )
+            if (key == lastPersistedProgressKey) {
+                progressWrittenSequence.set(maxOf(progressWrittenSequence.get(), writeSequence))
+                return@withLock
+            }
+            persistPlaybackProgress(
+                item = item,
+                positionMs = positionMs,
+                isEnded = isEnded,
+                accountKey = accountKey,
+                telegramProgressStore = telegramProgressStore
+            )
+            lastPersistedProgressKey = key
+            progressWrittenSequence.set(writeSequence)
+        }
     }
 
     /**
@@ -704,6 +776,13 @@ class PlayerViewModel(
         }
     }
 }
+
+private data class PersistedProgressKey(
+    val itemId: String,
+    val positionMs: Long,
+    val isEnded: Boolean,
+    val accountKey: String?
+)
 
 private class PlaybackQualityReporter(
     private val playbackRepository: PlaybackRepository
@@ -723,20 +802,21 @@ private class PlaybackQualityReporter(
         if (lastReportedPlaybackId == ready.playbackRequestId) return
         val sessionOwner = owner ?: return
         lastReportedPlaybackId = ready.playbackRequestId
-        val report = PlaybackQualityReportDto(
-            sessionId = ready.qualitySessionId,
-            started = metrics.firstFrameMs != null,
-            firstFrameMs = metrics.firstFrameMs?.coerceIn(0L, 3_600_000L)?.toInt(),
-            rebufferCount = metrics.rebufferCount.coerceAtLeast(0),
-            rebufferDurationMs = metrics.rebufferDurationMs.coerceIn(0L, 43_200_000L),
-            seekResumeCount = metrics.seekResumeCount.coerceAtLeast(0),
-            seekResumeAvgMs = metrics.seekResumeAvgMs?.coerceIn(0L, 3_600_000L)?.toInt(),
-            seekInstantCount = metrics.seekInstantCount.coerceAtLeast(0),
-            droppedFrames = metrics.droppedFrames.coerceAtLeast(0),
-            retryCount = metrics.retryCount.coerceIn(0, 1_000)
-        )
+        val v1 = buildPlaybackQualityV1(ready.qualitySessionId, metrics)
+        val v2 = if (metrics.isPlaybackQualityV2Complete()) {
+            buildPlaybackQualityV2(ready.qualitySessionId, metrics)
+        } else {
+            null
+        }
         scope.launch {
-            val result = playbackRepository.reportPlaybackQuality(report, sessionOwner)
+            val version = playbackRepository.playbackQualityMetricsVersion(sessionOwner)
+            val result = if (version >= 2 && v2 != null) {
+                playbackRepository.reportPlaybackQualityV2(v2, sessionOwner)
+            } else {
+                // A v2 server also accepts the unchanged v1 report when a required
+                // v2 counter (such as dropped frames) was not measured.
+                playbackRepository.reportPlaybackQuality(v1, sessionOwner)
+            }
             if (result.isFailure) Log.w("PlaybackPerf", "Playback quality report failed")
         }
     }

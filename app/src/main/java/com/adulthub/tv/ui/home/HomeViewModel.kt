@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.withArtworkRefresh
 import com.adulthub.tv.data.api.toTvItem
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.TelegramProgressStore
@@ -58,6 +59,7 @@ data class HomeCategoryRow(
 @Immutable
 data class HomeUiState(
     val libraryName: String = "",
+    val catalogRevision: Long = 0L,
     val watchHistorySection: SectionState<TvItem> = SectionState(isLoading = true),
     val latestSection: SectionState<TvItem> = SectionState(isLoading = true),
     val randomSection: SectionState<TvItem> = SectionState(isLoading = true),
@@ -125,6 +127,7 @@ class HomeViewModel(
     private var discoverEpoch: Long = 0L
     private var activeAccountKey: Pair<String, String>? = null
     private var sawUnauthenticated: Boolean = false
+    private var discoverSeed: String? = null
 
     init {
         viewModelScope.launch {
@@ -224,6 +227,21 @@ class HomeViewModel(
         loadPerformers()
     }
 
+    /**
+     * Refreshes the visible home sections in place, preserving the discover seed
+     * and leaving the current cards/focus on screen while the requests run.
+     */
+    fun refreshVisible() {
+        loadWatchHistoryInternal(showLoading = false)
+        loadLatestInternal(showLoading = false)
+        loadDiscoverSections()
+        loadPerformersInternal(showLoading = false)
+        viewModelScope.launch {
+            requestCategoryRows(settingsDataStore.selectedHomeCategoryIds.firstOrNull(), showLoading = false)
+        }
+        _uiState.update { it.copy(catalogRevision = it.catalogRevision + 1L) }
+    }
+
     private fun loadDiscoverSections() {
         discoverJob?.cancel()
         val epoch = loadEpoch
@@ -231,9 +249,14 @@ class HomeViewModel(
         val historyAtStart = watchHistoryEpoch
         val latestAtStart = latestEpoch
         val randomAtStart = randomEpoch
+        val seedForRequest = discoverSeed
         discoverJob = viewModelScope.launch {
             val baseUrl = clientManager.currentServerUrl.orEmpty()
-            val discoverResult = libraryRepository.getDiscoverSections(limitPerSection = 12)
+            val discoverResult = libraryRepository.getDiscoverSections(
+                limitPerSection = 12,
+                seed = seedForRequest,
+                refresh = false
+            )
             ensureActive()
             if (epoch != loadEpoch || dEpoch != discoverEpoch) return@launch
             val err = discoverResult.exceptionOrNull()
@@ -253,6 +276,7 @@ class HomeViewModel(
                 return@launch
             }
             val discover = discoverResult.getOrNull() ?: return@launch
+            discover.seed?.takeIf { it.isNotBlank() }?.let { discoverSeed = it }
             if (discover.sections.isNotEmpty()) {
                 applyDiscoverSections(
                     sections = discover.sections,
@@ -343,6 +367,7 @@ class HomeViewModel(
         discoverJob?.cancel()
         performersJob?.cancel()
         categoryRowsJob?.cancel()
+        discoverSeed = null
         _uiState.value = HomeUiState(
             watchHistorySection = SectionState(isLoading = false),
             latestSection = SectionState(isLoading = false),
@@ -352,12 +377,21 @@ class HomeViewModel(
         )
     }
 
-    fun loadWatchHistory() {
+    fun loadWatchHistory() = loadWatchHistoryInternal(showLoading = true)
+
+    private fun loadWatchHistoryInternal(showLoading: Boolean) {
         watchHistoryJob?.cancel()
         val epoch = loadEpoch
         val sectionEpoch = ++watchHistoryEpoch
         watchHistoryJob = viewModelScope.launch {
-            _uiState.update { it.copy(watchHistorySection = it.watchHistorySection.copy(isLoading = true, errorMessage = null)) }
+            _uiState.update {
+                it.copy(
+                    watchHistorySection = it.watchHistorySection.copy(
+                        isLoading = showLoading || it.watchHistorySection.items.isEmpty(),
+                        errorMessage = null
+                    )
+                )
+            }
             val api = clientManager.getApiOrNull()
             val baseUrl = clientManager.currentServerUrl.orEmpty()
             val sharedHistory = runCatching {
@@ -382,12 +416,21 @@ class HomeViewModel(
         }
     }
 
-    fun loadLatest() {
+    fun loadLatest() = loadLatestInternal(showLoading = true)
+
+    private fun loadLatestInternal(showLoading: Boolean) {
         latestJob?.cancel()
         val epoch = loadEpoch
         val sectionEpoch = ++latestEpoch
         latestJob = viewModelScope.launch {
-            _uiState.update { it.copy(latestSection = it.latestSection.copy(isLoading = true, errorMessage = null)) }
+            _uiState.update {
+                it.copy(
+                    latestSection = it.latestSection.copy(
+                        isLoading = showLoading || it.latestSection.items.isEmpty(),
+                        errorMessage = null
+                    )
+                )
+            }
             val result = libraryRepository.getLatestItems(limit = 20)
             if (epoch != loadEpoch || sectionEpoch != latestEpoch) return@launch
             _uiState.update { state ->
@@ -397,7 +440,11 @@ class HomeViewModel(
                         state.copy(latestSection = SectionState(items = filtered, isLoading = false))
                     },
                     onFailure = { err ->
-                        state.copy(latestSection = SectionState(errorMessage = err.userFacingMessage(context, R.string.home_error_latest), isLoading = false))
+                        if (!showLoading && state.latestSection.items.isNotEmpty()) {
+                            state.copy(latestSection = state.latestSection.copy(isLoading = false))
+                        } else {
+                            state.copy(latestSection = SectionState(errorMessage = err.userFacingMessage(context, R.string.home_error_latest), isLoading = false))
+                        }
                     }
                 )
             }
@@ -436,9 +483,9 @@ class HomeViewModel(
         loadRandom()
     }
 
-    private fun requestCategoryRows(selectedIds: Set<String>?) {
+    private fun requestCategoryRows(selectedIds: Set<String>?, showLoading: Boolean = true) {
         categoryRowsJob?.cancel()
-        categoryRowsJob = viewModelScope.launch { loadCategoryRows(selectedIds) }
+        categoryRowsJob = viewModelScope.launch { loadCategoryRows(selectedIds, showLoading) }
     }
 
     fun reloadCategoryRows() {
@@ -447,8 +494,13 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun loadCategoryRows(selectedIds: Set<String>?) {
-        _uiState.update { it.copy(categoryRowsLoading = true, categoryRowsErrorMessage = null) }
+    private suspend fun loadCategoryRows(selectedIds: Set<String>?, showLoading: Boolean = true) {
+        _uiState.update {
+            it.copy(
+                categoryRowsLoading = showLoading || it.categoryRows.isEmpty(),
+                categoryRowsErrorMessage = null
+            )
+        }
         val genresResult = libraryRepository.getGenres(limit = 200)
         val genres = genresResult.getOrElse { error ->
             _uiState.update {
@@ -496,10 +548,19 @@ class HomeViewModel(
         }
     }
 
-    fun loadPerformers() {
+    fun loadPerformers() = loadPerformersInternal(showLoading = true)
+
+    private fun loadPerformersInternal(showLoading: Boolean) {
         performersJob?.cancel()
         performersJob = viewModelScope.launch {
-            _uiState.update { it.copy(performersSection = it.performersSection.copy(isLoading = true, errorMessage = null)) }
+            _uiState.update {
+                it.copy(
+                    performersSection = it.performersSection.copy(
+                        isLoading = showLoading || it.performersSection.items.isEmpty(),
+                        errorMessage = null
+                    )
+                )
+            }
             val result = personRepository.getRandomPersonsWithPhotos(limit = 20)
             _uiState.update { state ->
                 result.fold(
@@ -507,14 +568,21 @@ class HomeViewModel(
                         state.copy(performersSection = SectionState(items = items, isLoading = false))
                     },
                     onFailure = { err ->
-                        state.copy(performersSection = SectionState(errorMessage = err.userFacingMessage(context, R.string.home_error_performers), isLoading = false))
+                        if (!showLoading && state.performersSection.items.isNotEmpty()) {
+                            state.copy(performersSection = state.performersSection.copy(isLoading = false))
+                        } else {
+                            state.copy(performersSection = SectionState(errorMessage = err.userFacingMessage(context, R.string.home_error_performers), isLoading = false))
+                        }
                     }
                 )
             }
         }
     }
 
-    fun getItemImageUrl(item: TvItem): String = clientManager.getItemImageUrl(item)
+    fun getItemImageUrl(item: TvItem): String = withArtworkRefresh(
+        clientManager.getItemImageUrl(item),
+        _uiState.value.catalogRevision
+    )
 
     fun getPersonImageUrl(person: TvPerson): String = clientManager.getPersonImageUrl(person.id, photoUrl = person.photoUrl)
 

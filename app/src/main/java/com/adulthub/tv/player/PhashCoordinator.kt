@@ -11,16 +11,24 @@ import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.local.StoredPhashJob
 import com.adulthub.tv.data.model.AuthState
 import com.adulthub.tv.data.model.TvItem
+import com.adulthub.tv.data.resolver.PhashApiMode
+import com.adulthub.tv.data.resolver.PhashEndpointResolver
 import com.adulthub.tv.data.resolver.PhashGenerationDto
 import com.adulthub.tv.data.resolver.PhashGenerationRequest
 import com.adulthub.tv.data.resolver.ResolverApiClient
+import com.adulthub.tv.data.resolver.isUnambiguousMissingRoute
 import com.adulthub.tv.diagnostics.AppLog as Log
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -38,68 +46,78 @@ class PhashCoordinator(
     private val applicationScope: kotlinx.coroutines.CoroutineScope,
     private val accountScope: AccountScope? = null,
     private val budget: PhashBudget = PhashBudget(),
-    private val context: Context
+    private val context: Context,
+    private val endpointResolver: PhashEndpointResolver = PhashEndpointResolver(apiClient, settingsDataStore),
+    private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) {
-    private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val lock = Any()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
 
-    /**
-     * Last (state, errorCode) written to the job store per task. A poll that changes neither
-     * skips the write, so an active task stops touching the disk on every status request.
-     */
-    private val persistedJobStates = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String?>>()
-
-    private fun persistedStateKey(accountKey: String?, videoId: String) = "${accountKey.orEmpty()}|$videoId"
-
-    /** Saves the polled record only when its state or error code changed since the last write. */
-    private suspend fun persistIfChanged(record: StoredPhashJob, accountKey: String?, state: String, errorCode: String?) {
-        val stateKey = persistedStateKey(accountKey, record.videoId)
-        val lastPersisted = persistedJobStates[stateKey]
-        val stateChanged = lastPersisted == null ||
-            lastPersisted.first != state ||
-            lastPersisted.second != errorCode
-        if (stateChanged) {
-            jobStore.save(record, accountKey)
-            persistedJobStates[stateKey] = state to errorCode
-        }
-    }
-
-    /** Drops the remembered state of a task that ended, so the map cannot outgrow its tasks. */
-    private fun forgetPersistedState(accountKey: String?, videoId: String) {
-        persistedJobStates.remove(persistedStateKey(accountKey, videoId))
-    }
     private val _jobStatuses = MutableStateFlow<Map<String, PhashUiStatus>>(emptyMap())
     val jobStatuses: StateFlow<Map<String, PhashUiStatus>> = _jobStatuses.asStateFlow()
     private val timeoutMessage: String
         get() = context.getString(R.string.phash_timeout)
 
     init {
-        // A job already accepted by the resolver outlives the player and the app process.
+        // Restore the visible status only. Polling is an explicit observation of
+        // the player screen, so a process start does not run a background loop.
         applicationScope.launch {
             val owner = accountScope?.currentOwner()
-            val nowMs = System.currentTimeMillis()
+            val now = nowMs()
             jobStore.getAll(owner?.accountKey).forEach { record ->
-                if (!budget.mayResume(record, nowMs)) {
-                    // The task used up its budget while the app was not running. It is
-                    // not continued and it leaves the store, so it is not started
-                    // again at the next launch.
-                    jobStore.remove(record.videoId, owner?.accountKey)
-                    setStatus(record.videoId, PhashUiStatus(timeoutMessage, terminal = true))
-                    return@forEach
+                when {
+                    record.state == "submitting" -> {
+                        if (!budget.mayResume(record, now)) {
+                            setStatus(record.videoId, observationEndedStatus())
+                        } else {
+                            setStatus(record.videoId, PhashUiStatus(context.getString(R.string.phash_unavailable_retry)))
+                        }
+                    }
+
+                    record.state in ACTIVE_STATES -> {
+                        if (budget.mayResume(record, now)) {
+                            setStatus(record.videoId, statusFor(record))
+                        } else {
+                            // The budget ran out while the app was away. The task stays on
+                            // the server untouched; only local observation ended.
+                            setStatus(record.videoId, observationEndedStatus())
+                        }
+                    }
+
+                    else -> setStatus(record.videoId, statusFor(record))
                 }
-                setStatus(record.videoId, statusFor(record))
-                if (record.jobId != null && record.state in ACTIVE_STATES) {
-                    start(record.videoId, startedAtMs = record.startedAt)
-                } else if (record.state == "submitting" && record.durationUs != null) {
-                    start(record.videoId, durationOverrideUs = record.durationUs, startedAtMs = record.startedAt)
+            }
+        }
+        accountScope?.let { scope ->
+            applicationScope.launch {
+                scope.sessionMarker.drop(1).collect {
+                    stopObservation()
+                    _jobStatuses.value = emptyMap()
                 }
             }
         }
     }
 
-    /** Runs in application scope; leaving the player cannot cancel enqueue or status polling. */
+    /**
+     * Starts (or resumes) the observation of the task for the video currently on
+     * screen. Leaving the player cancels the observation; the next visit checks
+     * the stored job or a ready thumbnail again.
+     */
     fun enqueueGeneration(item: TvItem, observedDurationMs: Long?) {
         val videoId = adultHubVideoId(item) ?: return
-        start(videoId, item, observedDurationMs)
+        start(videoId, item = item, observedDurationMs = observedDurationMs)
+    }
+
+    /** Stops the active observation after leaving the player or changing the account. */
+    fun stopObservation(videoId: String? = null) {
+        val jobs = synchronized(lock) {
+            if (videoId == null) {
+                activeJobs.values.toList().also { activeJobs.clear() }
+            } else {
+                listOfNotNull(activeJobs.remove(videoId))
+            }
+        }
+        jobs.forEach { it.cancel() }
     }
 
     private fun start(
@@ -109,8 +127,10 @@ class PhashCoordinator(
         durationOverrideUs: Long? = null,
         startedAtMs: Long? = null
     ) {
-        if (!inFlight.add(videoId)) return
-        applicationScope.launch {
+        synchronized(lock) {
+            if (activeJobs.containsKey(videoId)) return
+        }
+        val job = applicationScope.launch(start = CoroutineStart.LAZY) {
             try {
                 // The owner is captured when the job starts. A job of an older session
                 // must not continue with the token or the Resolver of a newer session.
@@ -121,9 +141,20 @@ class PhashCoordinator(
             } catch (error: Exception) {
                 Log.i(PHASH_TAG, "job handling failed (${error.javaClass.simpleName})")
                 setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_unavailable)))
-            } finally {
-                inFlight.remove(videoId)
             }
+        }
+        synchronized(lock) {
+            if (activeJobs.containsKey(videoId)) {
+                job.cancel()
+                return
+            }
+            activeJobs[videoId] = job
+            job.invokeOnCompletion {
+                synchronized(lock) {
+                    if (activeJobs[videoId] === job) activeJobs.remove(videoId)
+                }
+            }
+            job.start()
         }
     }
 
@@ -137,29 +168,61 @@ class PhashCoordinator(
     ) {
         val accountKey = owner?.accountKey
         val stored = jobStore.get(videoId, accountKey)
-        // The moment the task was submitted. It stays the same over every update of
-        // the task, so the budget measures the life of the task and not the life of
-        // the process.
-        val startedAt = startedAtMs ?: stored?.startedAt ?: System.currentTimeMillis()
         val resolverUrl = settingsDataStore.getResolverBaseUrl()
-        // The token belongs to the session that starts the task. A task of an older
-        // session is never continued with the token of a newer session.
+        val startedAt = startedAtMs ?: stored?.startedAt ?: nowMs()
         val token = clientManager.currentAccessToken?.takeIf { it.isNotBlank() }
-        if (stored != null && stored.state in ACTIVE_STATES && !stored.jobId.isNullOrBlank()) {
+
+        if (stored != null) {
+            if (!isOwnerCurrent(owner)) return
+            if (stored.state == "submitting") {
+                // The POST may have reached the server, but its result is unknown.
+                // Never send it again; a ready thumbnail is the only safe proof.
+                if (token != null && resolverUrl.isNotBlank() &&
+                    checkThumbnailReady(videoId, stored, owner, resolverUrl, token)
+                ) {
+                    return
+                }
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_unavailable_retry)))
+                return
+            }
+            if (stored.state in TERMINAL_STATES) {
+                setStatus(videoId, statusFor(stored))
+                return
+            }
+            if (stored.jobId.isNullOrBlank()) {
+                setStatus(videoId, statusFor(stored))
+                return
+            }
             if (token == null) {
                 setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_sign_in_to_check)))
                 return
             }
-            poll(videoId, stored.jobId, owner, resolverUrl, token, startedAt, stored.durationUs)
+            if (resolverUrl.isBlank()) {
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_set_resolver_url)))
+                return
+            }
+            val mode = stored.apiMode?.let { PhashApiMode.fromId(it) } ?: PhashApiMode.LEGACY
+            if (!budget.mayResume(stored, nowMs())) {
+                if (checkThumbnailReady(videoId, stored, owner, resolverUrl, token, mode)) return
+                setStatus(videoId, observationEndedStatus())
+                return
+            }
+            poll(
+                videoId = videoId,
+                jobId = stored.jobId,
+                owner = owner,
+                resolverUrl = resolverUrl,
+                token = token,
+                startedAtMs = stored.startedAt,
+                durationUs = stored.durationUs,
+                mode = mode,
+                initialPolls = stored.polls
+            )
             return
         }
-        if (stored != null && stored.state in TERMINAL_STATES) {
-            setStatus(videoId, statusFor(stored))
-            return
-        }
-        if (stored == null && !settingsDataStore.phashOnPlayback.first()) return
-        val durationUs = durationOverrideUs ?: stored?.durationUs
-            ?: item?.let { resolvePhashDurationUs(it.runtimeTicks, observedDurationMs) }
+
+        if (!settingsDataStore.phashOnPlayback.first()) return
+        val durationUs = durationOverrideUs ?: item?.let { resolvePhashDurationUs(it.runtimeTicks, observedDurationMs) }
         if (durationUs == null || durationUs <= 0L) {
             Log.i(PHASH_TAG, "skipped: duration unavailable")
             return
@@ -176,70 +239,95 @@ class PhashCoordinator(
             setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_set_resolver_url)))
             return
         }
+        if (!isOwnerCurrent(owner)) return
 
         setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_sending)))
-        jobStore.save(
-            StoredPhashJob(
-                videoId = videoId,
-                state = "submitting",
-                durationUs = durationUs,
-                startedAt = startedAt
-            ),
-            accountKey
+        val submitting = StoredPhashJob(
+            videoId = videoId,
+            state = "submitting",
+            durationUs = durationUs,
+            startedAt = startedAt,
+            polls = 0
         )
-        submitJobWithRetries(
+        jobStore.save(submitting, accountKey)
+
+        val resolvedMode = endpointResolver.resolveMode(resolverUrl)
+        val mode = resolvedMode ?: PhashApiMode.V1
+        val allowLegacyFallback = resolvedMode == null && mode == PhashApiMode.V1
+        jobStore.save(submitting.copy(apiMode = mode.id), accountKey)
+        submitOnce(
             videoId = videoId,
             owner = owner,
             accountKey = accountKey,
             resolverUrl = resolverUrl,
             token = token,
             durationUs = durationUs,
-            startedAt = startedAt
+            startedAt = startedAt,
+            mode = mode,
+            allowLegacyFallback = allowLegacyFallback
         )
     }
 
-    private suspend fun submitJobWithRetries(
+    private suspend fun submitOnce(
         videoId: String,
         owner: SessionOwner?,
         accountKey: String?,
         resolverUrl: String,
         token: String,
         durationUs: Long,
-        startedAt: Long
+        startedAt: Long,
+        mode: PhashApiMode,
+        allowLegacyFallback: Boolean
     ) {
-        var lastHttpCode: Int? = null
-        for (attempt in 0..2) {
-            try {
-                val api = apiClient.create(settingsDataStore.requireAllowedServiceUrl(resolverUrl).normalized)
-                val response = withTimeout(15_000L) {
-                    api.generatePhash(bearerHeader(token), PhashGenerationRequest(videoId = videoId, durationUs = durationUs))
-                }
-                handleEnqueueResponse(response, videoId, owner, accountKey, resolverUrl, token, durationUs, startedAt)
-                return
-            } catch (error: HttpException) {
-                lastHttpCode = error.code()
-                if (!handleEnqueueHttpError(error, videoId, accountKey, durationUs)) return
-            } catch (_: TimeoutCancellationException) {
-                Log.i(PHASH_TAG, "enqueue request timed out")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.i(PHASH_TAG, "enqueue request failed (${error.javaClass.simpleName})")
-            }
-            if (attempt < 2) delay(1_000L * (attempt + 1))
-        }
-        // Keep the submitting record: repeating POST is safe because the resolver returns the
-        // existing queued/processing job for the same video and server profile.
-        setStatus(
-            videoId,
-            PhashUiStatus(
-                if (lastHttpCode == null) {
-                    context.getString(R.string.phash_unavailable_retry)
+        val authorization = bearerHeader(token)
+        val request = PhashGenerationRequest(videoId = videoId, durationUs = durationUs)
+        try {
+            val base = normalizedBaseUrl(resolverUrl)
+            val api = apiClient.create(base)
+            val response = withTimeout(ENQUEUE_TIMEOUT_MS) {
+                if (mode == PhashApiMode.V1) {
+                    api.generatePhashV1(authorization, request)
                 } else {
-                    context.getString(R.string.phash_unavailable_http_retry, lastHttpCode)
+                    api.generatePhash(authorization, request)
                 }
+            }
+            if (!isOwnerCurrent(owner)) return
+            handleEnqueueResponse(
+                response = response,
+                videoId = videoId,
+                owner = owner,
+                accountKey = accountKey,
+                resolverUrl = resolverUrl,
+                token = token,
+                durationUs = durationUs,
+                startedAt = startedAt,
+                mode = mode
             )
-        )
+        } catch (_: TimeoutCancellationException) {
+            if (!isOwnerCurrent(owner)) return
+            Log.i(PHASH_TAG, "enqueue request timed out; not repeating POST")
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_unavailable_retry)))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: HttpException) {
+            if (!isOwnerCurrent(owner)) return
+            handleEnqueueHttpError(
+                error = error,
+                videoId = videoId,
+                owner = owner,
+                accountKey = accountKey,
+                resolverUrl = resolverUrl,
+                token = token,
+                durationUs = durationUs,
+                startedAt = startedAt,
+                mode = mode,
+                allowLegacyFallback = allowLegacyFallback
+            )
+        } catch (error: Exception) {
+            if (!isOwnerCurrent(owner)) return
+            Log.i(PHASH_TAG, "enqueue request failed (${error.javaClass.simpleName}); not repeating POST")
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_unavailable_retry)))
+        }
     }
 
     private suspend fun handleEnqueueResponse(
@@ -250,20 +338,32 @@ class PhashCoordinator(
         resolverUrl: String,
         token: String,
         durationUs: Long,
-        startedAt: Long
+        startedAt: Long,
+        mode: PhashApiMode
     ) {
+        if (!isOwnerCurrent(owner)) return
         if (!response.ok) {
-            jobStore.remove(videoId, accountKey)
+            saveUnavailable(videoId, accountKey, durationUs, startedAt, mode, "rejected")
             setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_rejected_task)))
             return
         }
         val jobId = response.jobId
         if (jobId.isNullOrBlank()) {
             if (response.alreadyComputed || response.state.equals("done", true)) {
-                jobStore.save(StoredPhashJob(videoId, state = "done"), accountKey)
+                jobStore.save(
+                    StoredPhashJob(
+                        videoId = videoId,
+                        state = "done",
+                        durationUs = durationUs,
+                        startedAt = startedAt,
+                        polls = 0,
+                        apiMode = mode.id
+                    ),
+                    accountKey
+                )
                 setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
             } else {
-                jobStore.remove(videoId, accountKey)
+                saveUnavailable(videoId, accountKey, durationUs, startedAt, mode, "no_task_id")
                 setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_no_task_id)))
             }
             return
@@ -275,69 +375,166 @@ class PhashCoordinator(
             state = state.ifBlank { "queued" },
             errorCode = response.errorCode,
             durationUs = durationUs,
-            startedAt = startedAt
+            startedAt = startedAt,
+            polls = 0,
+            apiMode = mode.id
         )
-        jobStore.save(record, accountKey)
-        setStatus(videoId, statusFor(record))
         if (response.alreadyComputed || state in SUCCESS_STATES) {
             jobStore.save(record.copy(state = "done", errorCode = null), accountKey)
             setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
-        } else if (state in ACTIVE_STATES || state.isBlank()) {
-            // The poll below compares against what this save persisted.
-            persistedJobStates[persistedStateKey(accountKey, videoId)] = record.state to record.errorCode
-            poll(videoId, jobId, owner, resolverUrl, token, startedAt, durationUs)
+            return
+        }
+        jobStore.save(record, accountKey)
+        setStatus(videoId, statusFor(record))
+        if (state in ACTIVE_STATES || state.isBlank()) {
+            poll(
+                videoId = videoId,
+                jobId = jobId,
+                owner = owner,
+                resolverUrl = resolverUrl,
+                token = token,
+                startedAtMs = startedAt,
+                durationUs = durationUs,
+                mode = mode,
+                initialPolls = 0
+            )
         }
     }
 
     private suspend fun handleEnqueueHttpError(
         error: HttpException,
         videoId: String,
+        owner: SessionOwner?,
         accountKey: String?,
-        durationUs: Long
-    ): Boolean {
+        resolverUrl: String,
+        token: String,
+        durationUs: Long,
+        startedAt: Long,
+        mode: PhashApiMode,
+        allowLegacyFallback: Boolean
+    ) {
         val code = error.code()
         Log.i(PHASH_TAG, "enqueue request failed (HTTP $code)")
-        if (code == 401 || code == 403) {
-            jobStore.remove(videoId, accountKey)
-            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_jellyfin_rejected)))
-            return false
+        if (code == 404 || code == 405) {
+            if (mode == PhashApiMode.V1 && allowLegacyFallback && isUnambiguousMissingRoute(error)) {
+                runCatching { normalizedBaseUrl(resolverUrl) }.getOrNull()?.let {
+                    endpointResolver.markMode(it, PhashApiMode.LEGACY)
+                }
+                jobStore.save(
+                    StoredPhashJob(
+                        videoId = videoId,
+                        state = "submitting",
+                        durationUs = durationUs,
+                        startedAt = startedAt,
+                        polls = 0,
+                        apiMode = PhashApiMode.LEGACY.id
+                    ),
+                    accountKey
+                )
+                submitOnce(
+                    videoId = videoId,
+                    owner = owner,
+                    accountKey = accountKey,
+                    resolverUrl = resolverUrl,
+                    token = token,
+                    durationUs = durationUs,
+                    startedAt = startedAt,
+                    mode = PhashApiMode.LEGACY,
+                    allowLegacyFallback = false
+                )
+                return
+            }
         }
-        if (!isRetryable(code)) {
-            if (code == 409) {
+        when {
+            code == 401 || code == 403 -> {
+                jobStore.save(
+                    StoredPhashJob(
+                        videoId = videoId,
+                        state = "submitting",
+                        errorCode = "unauthorized",
+                        durationUs = durationUs,
+                        startedAt = startedAt,
+                        polls = 0,
+                        apiMode = mode.id
+                    ),
+                    accountKey
+                )
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_jellyfin_rejected)))
+            }
+
+            code == 409 -> {
                 jobStore.save(
                     StoredPhashJob(
                         videoId = videoId,
                         state = "failed",
                         errorCode = "terminal_job",
-                        durationUs = durationUs
+                        durationUs = durationUs,
+                        startedAt = startedAt,
+                        polls = 0,
+                        apiMode = mode.id
                     ),
                     accountKey
                 )
-                forgetPersistedState(accountKey, videoId)
-            } else {
-                jobStore.remove(videoId, accountKey)
+                setStatus(
+                    videoId,
+                    PhashUiStatus(context.getString(R.string.phash_earlier_task_failed), terminal = true)
+                )
             }
-            val message = if (code == 409) {
-                context.getString(R.string.phash_earlier_task_failed)
-            } else {
-                context.getString(R.string.phash_rejected_http, code)
+
+            code == 429 || code >= 500 || code == 425 -> {
+                // The outcome is uncertain; keep "submitting" but never POST again.
+                jobStore.save(
+                    StoredPhashJob(
+                        videoId = videoId,
+                        state = "submitting",
+                        errorCode = "http_$code",
+                        durationUs = durationUs,
+                        startedAt = startedAt,
+                        polls = 0,
+                        apiMode = mode.id
+                    ),
+                    accountKey
+                )
+                setStatus(
+                    videoId,
+                    PhashUiStatus(context.getString(R.string.phash_unavailable_http_retry, code))
+                )
             }
-            setStatus(videoId, PhashUiStatus(message, terminal = code == 409))
-            return false
+
+            code == 404 || code == 405 -> {
+                saveUnavailable(videoId, accountKey, durationUs, startedAt, mode, "http_$code")
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_unavailable)))
+            }
+
+            else -> {
+                saveUnavailable(videoId, accountKey, durationUs, startedAt, mode, "http_$code")
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_rejected_http, code)))
+            }
         }
-        return true
     }
 
-    /**
-     * Polls the status of a submitted task.
-     *
-     * The token and the Resolver address are the ones the task was started with.
-     * A task of an older session is not continued with the credentials of a newer
-     * session; the poll stops and the task keeps the state of its owner.
-     *
-     * The polling is bounded by the budget of the task. A task that used it up is
-     * not polled again and is stored as failed with the reason of the timeout.
-     */
+    private suspend fun saveUnavailable(
+        videoId: String,
+        accountKey: String?,
+        durationUs: Long,
+        startedAt: Long,
+        mode: PhashApiMode,
+        errorCode: String
+    ) {
+        jobStore.save(
+            StoredPhashJob(
+                videoId = videoId,
+                state = "unavailable",
+                errorCode = errorCode,
+                durationUs = durationUs,
+                startedAt = startedAt,
+                polls = 0,
+                apiMode = mode.id
+            ),
+            accountKey
+        )
+    }
+
     private suspend fun poll(
         videoId: String,
         jobId: String,
@@ -345,52 +542,105 @@ class PhashCoordinator(
         resolverUrl: String,
         token: String,
         startedAtMs: Long,
-        durationUs: Long?
+        durationUs: Long?,
+        mode: PhashApiMode,
+        initialPolls: Int
     ) {
+        var polls = initialPolls
         var backoffMs = STATUS_POLL_INTERVAL_MS
-        var polls = 0
         val accountKey = owner?.accountKey
         while (true) {
-            if (budget.isExhausted(startedAtMs, System.currentTimeMillis(), polls)) {
-                expireTask(videoId, jobId, accountKey, startedAtMs, durationUs)
+            val now = nowMs()
+            if (budget.isExhausted(startedAtMs, now, polls)) {
+                endObservation(videoId, jobId, owner, accountKey, startedAtMs, durationUs, mode, polls)
                 return
             }
-            delay(backoffMs)
-            // The budget can run out while the request waits.
-            if (budget.isExhausted(startedAtMs, System.currentTimeMillis(), polls)) {
-                expireTask(videoId, jobId, accountKey, startedAtMs, durationUs)
-                return
-            }
-            if (owner != null && accountScope?.isCurrent(owner) == false) {
-                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_session_changed)))
-                return
-            }
-            // The task belongs to the Resolver it was sent to. It is not continued
-            // against another address.
+            if (!isOwnerCurrent(owner)) return
             if (settingsDataStore.getResolverBaseUrl() != resolverUrl) {
                 setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_resolver_changed)))
                 return
             }
-            polls += 1
-            val nextBackoff = pollOnce(videoId, jobId, accountKey, resolverUrl, token, startedAtMs, durationUs, backoffMs)
-                ?: return
-            backoffMs = nextBackoff
+            val remaining = (startedAtMs + budget.totalLifetimeMs - now).coerceAtLeast(1L)
+            val waitMs = backoffMs.coerceAtMost(remaining)
+            delay(waitMs)
+            if (!isOwnerCurrent(owner)) return
+            val afterWait = nowMs()
+            if (budget.isExhausted(startedAtMs, afterWait, polls)) {
+                endObservation(videoId, jobId, owner, accountKey, startedAtMs, durationUs, mode, polls)
+                return
+            }
+            if (settingsDataStore.getResolverBaseUrl() != resolverUrl) {
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_resolver_changed)))
+                return
+            }
+            val before = jobStore.get(videoId, accountKey)
+            if (before != null && before.jobId != null && before.jobId != jobId) return
+            val nextPolls = polls + 1
+            if (before != null) {
+                jobStore.save(
+                    before.copy(polls = nextPolls, apiMode = mode.id),
+                    accountKey
+                )
+            } else {
+                jobStore.save(
+                    StoredPhashJob(
+                        videoId = videoId,
+                        jobId = jobId,
+                        state = "processing",
+                        durationUs = durationUs,
+                        startedAt = startedAtMs,
+                        polls = nextPolls,
+                        apiMode = mode.id
+                    ),
+                    accountKey
+                )
+            }
+            polls = nextPolls
+            val nextDelay = pollOnce(
+                videoId = videoId,
+                jobId = jobId,
+                owner = owner,
+                accountKey = accountKey,
+                resolverUrl = resolverUrl,
+                token = token,
+                startedAtMs = startedAtMs,
+                durationUs = durationUs,
+                mode = mode,
+                currentPolls = polls,
+                previousState = before?.state,
+                previousError = before?.errorCode,
+                currentBackoffMs = backoffMs
+            ) ?: return
+            backoffMs = nextDelay
         }
     }
 
     private suspend fun pollOnce(
         videoId: String,
         jobId: String,
+        owner: SessionOwner?,
         accountKey: String?,
         resolverUrl: String,
         token: String,
         startedAtMs: Long,
         durationUs: Long?,
+        mode: PhashApiMode,
+        currentPolls: Int,
+        previousState: String?,
+        previousError: String?,
         currentBackoffMs: Long
     ): Long? {
         return try {
-            val api = apiClient.create(settingsDataStore.requireAllowedServiceUrl(resolverUrl).normalized)
-            val response = withTimeout(15_000L) { api.getPhashJob(bearerHeader(token), jobId) }
+            val api = apiClient.create(normalizedBaseUrl(resolverUrl))
+            val authorization = bearerHeader(token)
+            val response = withTimeout(STATUS_TIMEOUT_MS) {
+                if (mode == PhashApiMode.V1) {
+                    api.getPhashJobV1(authorization, jobId)
+                } else {
+                    api.getPhashJob(authorization, jobId)
+                }
+            }
+            if (!isOwnerCurrent(owner)) return null
             val job = response.job
             if (!response.ok || job == null || job.id != jobId || job.videoId != videoId) {
                 setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_invalid_status)))
@@ -402,35 +652,47 @@ class PhashCoordinator(
                 return null
             }
             val state = job.state.lowercase()
+            val deferred = job.deferred || response.deferred
+            val retryAfterSeconds = job.retryAfterSeconds ?: response.retryAfterSeconds
+            val storedState = if (state in SUCCESS_STATES) "done" else state
             val record = StoredPhashJob(
                 videoId = videoId,
                 jobId = jobId,
-                state = state,
+                state = storedState,
                 errorCode = job.errorCode,
                 durationUs = durationUs,
-                startedAt = startedAtMs
+                startedAt = startedAtMs,
+                polls = currentPolls,
+                apiMode = mode.id
             )
-            persistIfChanged(record, accountKey, state, job.errorCode)
-            when (state) {
-                in SUCCESS_STATES -> {
-                    forgetPersistedState(accountKey, videoId)
+            val terminal = state in SUCCESS_STATES ||
+                state == "failed" ||
+                state == "cancelled" ||
+                state !in ACTIVE_STATES
+            if (terminal || storedState != previousState || job.errorCode != previousError) {
+                jobStore.save(record, accountKey)
+            }
+            when {
+                state in SUCCESS_STATES -> {
                     setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
                     null
                 }
 
-                "failed", "cancelled" -> {
-                    forgetPersistedState(accountKey, videoId)
+                state == "failed" || state == "cancelled" -> {
                     setStatus(videoId, statusFor(record))
                     null
                 }
 
-                in ACTIVE_STATES -> {
+                state in ACTIVE_STATES -> {
                     setStatus(videoId, statusFor(record))
-                    STATUS_POLL_INTERVAL_MS
+                    if (deferred && retryAfterSeconds != null && retryAfterSeconds > 0) {
+                        (retryAfterSeconds.toLong() * 1_000L).coerceAtMost(budget.totalLifetimeMs)
+                    } else {
+                        STATUS_POLL_INTERVAL_MS
+                    }
                 }
 
                 else -> {
-                    forgetPersistedState(accountKey, videoId)
                     setStatus(
                         videoId,
                         PhashUiStatus(
@@ -442,64 +704,119 @@ class PhashCoordinator(
                 }
             }
         } catch (_: TimeoutCancellationException) {
-            Log.i(PHASH_TAG, "status request timed out; retrying")
+            if (!isOwnerCurrent(owner)) return null
+            Log.i(PHASH_TAG, "status request timed out; retrying later")
             setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
             (currentBackoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: HttpException) {
-            if (error.code() == 401 || error.code() == 403) {
+            if (!isOwnerCurrent(owner)) return null
+            val code = error.code()
+            if (code == 401 || code == 403) {
                 setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_jellyfin_rejected_again)))
                 return null
             }
-            if (error.code() == 404) {
-                jobStore.remove(videoId, accountKey)
-                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_task_gone)))
+            if (code == 404) {
+                jobStore.save(
+                    StoredPhashJob(
+                        videoId = videoId,
+                        jobId = jobId,
+                        state = "unavailable",
+                        errorCode = "task_gone",
+                        durationUs = durationUs,
+                        startedAt = startedAtMs,
+                        polls = currentPolls,
+                        apiMode = mode.id
+                    ),
+                    accountKey
+                )
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_task_gone), terminal = true))
                 return null
             }
-            if (!isRetryable(error.code())) {
-                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_check_failed_http, error.code())))
+            if (!isRetryable(code) && code != 425) {
+                setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_check_failed_http, code)))
                 return null
             }
-            Log.i(PHASH_TAG, "status request failed (HTTP ${error.code()}); retrying")
+            Log.i(PHASH_TAG, "status request failed (HTTP $code); retrying later")
             setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
             (currentBackoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
         } catch (error: Exception) {
-            Log.i(PHASH_TAG, "status request failed (${error.javaClass.simpleName}); retrying")
+            if (!isOwnerCurrent(owner)) return null
+            Log.i(PHASH_TAG, "status request failed (${error.javaClass.simpleName}); retrying later")
             setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_status_retrying)))
             (currentBackoffMs * 2).coerceAtMost(MAX_STATUS_BACKOFF_MS)
         }
     }
 
+    private suspend fun checkThumbnailReady(
+        videoId: String,
+        record: StoredPhashJob,
+        owner: SessionOwner?,
+        resolverUrl: String,
+        token: String,
+        modeOverride: PhashApiMode? = null
+    ): Boolean {
+        val mode = modeOverride ?: record.apiMode?.let { PhashApiMode.fromId(it) } ?: PhashApiMode.LEGACY
+        return try {
+            val api = apiClient.create(normalizedBaseUrl(resolverUrl))
+            val authorization = bearerHeader(token)
+            val response = withTimeout(THUMBNAIL_TIMEOUT_MS) {
+                if (mode == PhashApiMode.V1) {
+                    api.getPhashThumbnailV1(authorization, videoId)
+                } else {
+                    api.getPhashThumbnail(authorization, videoId)
+                }
+            }
+            response.body()?.close()
+            if (!isOwnerCurrent(owner)) return false
+            if (!response.isSuccessful) return false
+            jobStore.save(record.copy(state = "done", errorCode = null, apiMode = mode.id), owner?.accountKey)
+            setStatus(videoId, PhashUiStatus(context.getString(R.string.phash_complete), terminal = true))
+            true
+        } catch (_: TimeoutCancellationException) {
+            false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
-     * Ends a task that used up its budget.
-     *
-     * The task is stored as failed with the reason of the timeout, so it is not
-     * continued at the next start of the app and it does not stay in the list of
-     * running tasks.
+     * Ends local observation at the budget boundary without touching the task on
+     * the server: no failed state, no deletion and no repeated POST.
      */
-    private suspend fun expireTask(
+    private suspend fun endObservation(
         videoId: String,
         jobId: String?,
+        owner: SessionOwner?,
         accountKey: String?,
         startedAtMs: Long,
-        durationUs: Long?
+        durationUs: Long?,
+        mode: PhashApiMode,
+        polls: Int
     ) {
-        jobStore.save(
-            StoredPhashJob(
-                videoId = videoId,
-                jobId = jobId,
-                state = "failed",
-                errorCode = TIMEOUT_ERROR_CODE,
-                durationUs = durationUs,
-                startedAt = startedAtMs
-            ),
-            accountKey
-        )
-        setStatus(videoId, PhashUiStatus(timeoutMessage, terminal = true))
-        forgetPersistedState(accountKey, videoId)
-        Log.i(PHASH_TAG, "the task used up its polling budget")
+        if (isOwnerCurrent(owner)) {
+            val existing = jobStore.get(videoId, accountKey)
+            if (existing != null && existing.jobId == jobId) {
+                jobStore.save(existing.copy(polls = maxOf(existing.polls, polls), apiMode = mode.id), accountKey)
+            }
+            setStatus(videoId, observationEndedStatus())
+        }
+        Log.i(PHASH_TAG, "the task exhausted its local observation budget")
     }
+
+    private suspend fun normalizedBaseUrl(resolverUrl: String): String =
+        settingsDataStore.requireAllowedServiceUrl(resolverUrl).normalized.trimEnd('/')
+
+    private suspend fun isOwnerCurrent(owner: SessionOwner?): Boolean {
+        if (owner == null) return true
+        return accountScope?.isCurrent(owner) ?: true
+    }
+
+    private fun observationEndedStatus(): PhashUiStatus =
+        PhashUiStatus(context.getString(R.string.phash_observation_ended))
 
     private fun setStatus(videoId: String, status: PhashUiStatus) {
         _jobStatuses.update { current ->
@@ -523,10 +840,13 @@ class PhashCoordinator(
     companion object {
         private const val STATUS_POLL_INTERVAL_MS = 5_000L
         private const val MAX_STATUS_BACKOFF_MS = 60_000L
+        private const val ENQUEUE_TIMEOUT_MS = 15_000L
+        private const val STATUS_TIMEOUT_MS = 15_000L
+        private const val THUMBNAIL_TIMEOUT_MS = 5_000L
         private const val TIMEOUT_ERROR_CODE = "timeout"
         private val ACTIVE_STATES = setOf("queued", "processing")
         private val SUCCESS_STATES = setOf("done", "completed", "succeeded")
-        private val TERMINAL_STATES = SUCCESS_STATES + setOf("failed", "cancelled")
+        private val TERMINAL_STATES = SUCCESS_STATES + setOf("failed", "cancelled", "unavailable")
         private val SUPPORTED_DECODER_PROFILES = setOf("resolver-ffmpeg-stash-v2", "resolver-ffmpeg-v1")
     }
 }

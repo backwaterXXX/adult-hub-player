@@ -11,6 +11,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
@@ -30,6 +35,7 @@ import com.adulthub.tv.player.PhashUiStatus
 import com.adulthub.tv.player.PlaybackTechnicalInfo
 import com.adulthub.tv.player.PlayerManager
 import com.adulthub.tv.ui.theme.NeonPink
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun BoxScope.PlayerStatusBanners(
@@ -107,7 +113,7 @@ internal fun BoxScope.PlayerReadyContent(
     playPauseFocusRequester: FocusRequester,
     phashStatus: PhashUiStatus?,
     hiddenPhashStatusMessage: String?,
-    technicalInfo: PlaybackTechnicalInfo?,
+    showInfoDialog: Boolean,
     isPlaybackEnded: Boolean,
     playerError: String?,
     retryMessage: String?,
@@ -142,12 +148,15 @@ internal fun BoxScope.PlayerReadyContent(
     )
 
     val onPlayPauseClick: () -> Unit = {
+        val pauseRequested = playerManager.isPlaying.value
         playerManager.togglePlayPause()
+        val positionMs = playerManager.currentPositionMs.value
         viewModel.playbackReporter.reportProgressNow(
-            playerManager.currentPositionMs.value,
-            !playerManager.isPlaying.value,
+            positionMs,
+            pauseRequested,
             reportingSessionId
         )
+        if (pauseRequested) viewModel.checkpointProgressOnPause(positionMs)
     }
     val onSeekRelative: (Long) -> Unit = { deltaMs ->
         playerManager.seekBy(deltaMs)
@@ -258,13 +267,15 @@ internal fun BoxScope.PlayerReadyContent(
         }
     }
 
-    // Technical Playback Info HUD Overlay
-    technicalInfo?.let { info ->
-        PlaybackInfoOverlay(
-            technicalInfo = info,
-            isMobile = mobileControls
-        )
-    }
+    // Technical Playback Info HUD overlay. Its sampler and state live in this
+    // small composable so refreshing the buffer value never recomposes the player.
+    PlaybackInfoOverlayHost(
+        state = state,
+        playerManager = playerManager,
+        viewModel = viewModel,
+        visible = showInfoDialog,
+        isMobile = mobileControls
+    )
 
     // Fallback if playback ended and next random movie could not be started or resolved
     if (isPlaybackEnded && !isLoadingRandom) {
@@ -305,6 +316,39 @@ internal fun BoxScope.PlayerReadyContent(
             retryMessage = retryMessage,
             onRetry = { onRetryRuntimeError(state) },
             onBack = { onExitPlayer(playerManager.currentPositionMs.value) }
+        )
+    }
+}
+
+@Composable
+private fun PlaybackInfoOverlayHost(
+    state: PlayerUiState.Ready,
+    playerManager: PlayerManager,
+    viewModel: PlayerViewModel,
+    visible: Boolean,
+    isMobile: Boolean
+) {
+    val seekRevision by playerManager.seekRevision.collectAsStateWithLifecycle()
+    var technicalInfo by remember(state.playbackRequestId, seekRevision) {
+        mutableStateOf<PlaybackTechnicalInfo?>(null)
+    }
+    LaunchedEffect(visible, state.playbackRequestId, seekRevision) {
+        // A seek or a new film removes the old sample before the next local read.
+        technicalInfo = null
+        if (!visible) return@LaunchedEffect
+        while (true) {
+            technicalInfo = playerManager.getTechnicalInfo(
+                playbackInfo = state.playbackInfo,
+                resolverLatencyMs = state.resolverLatencyMs,
+                reportedVariant = viewModel.activeVariant()
+            )
+            delay(400L)
+        }
+    }
+    technicalInfo?.let { info ->
+        PlaybackInfoOverlay(
+            technicalInfo = info,
+            isMobile = isMobile
         )
     }
 }

@@ -29,13 +29,31 @@ internal class ChannelsTabController(
 ) {
 
     private var channelVideosJob: Job? = null
+    private var channelsJob: Job? = null
+    private var channelsGeneration = 0L
+
+    fun cancel() {
+        channelsGeneration += 1
+        channelsJob?.cancel()
+        channelsJob = null
+        channelVideosJob?.cancel()
+        channelVideosJob = null
+    }
+
+    fun refreshVisible() {
+        val channel = uiState.value.channelsState.selectedChannel ?: return
+        loadChannelVideos(channel, reset = true)
+    }
 
     fun loadChannels() {
-        scope.launch {
+        channelsJob?.cancel()
+        val generation = ++channelsGeneration
+        channelsJob = scope.launch {
             uiState.update { state ->
                 state.copy(channelsState = state.channelsState.copy(isLoading = true, errorMessage = null))
             }
             val result = channelRepository.getCategories()
+            if (generation != channelsGeneration) return@launch
             uiState.update { state ->
                 val hidden = state.channelsState.hiddenChannelIds
                 result.fold(

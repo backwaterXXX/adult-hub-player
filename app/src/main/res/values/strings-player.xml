@@ -73,6 +73,8 @@
     <string name="player_tech_file_size">File Size</string>
     <string name="player_tech_value_ms">%1$d ms</string>
     <string name="player_tech_value_seconds">%1$ds</string>
+    <string name="player_tech_value_seconds_tenths">%1$.1f s</string>
+    <string name="player_tech_unknown">Unknown</string>
     <plurals name="player_tech_rebuffer_events">
         <item quantity="one">%1$d event / %2$ds</item>
         <item quantity="other">%1$d events / %2$ds</item>
@@ -126,8 +128,8 @@
     <string name="phash_jellyfin_rejected">Adult Hub authorization was rejected</string>
     <string name="phash_earlier_task_failed">This video matching task failed earlier; retry it from Resolver tasks</string>
     <string name="phash_rejected_http">Resolver rejected the task (HTTP %1$d)</string>
-    <string name="phash_unavailable_retry">Resolver unavailable; task will retry when opened again</string>
-    <string name="phash_unavailable_http_retry">Resolver unavailable (HTTP %1$d); task will retry when opened again</string>
+    <string name="phash_unavailable_retry">Resolver unavailable; the task was not confirmed and will not be sent again</string>
+    <string name="phash_unavailable_http_retry">Resolver unavailable (HTTP %1$d); the task was not confirmed and will not be sent again</string>
     <string name="phash_session_changed">The session changed; the task stays with its account</string>
     <string name="phash_resolver_changed">The Resolver address changed; the task stays with its account</string>
     <string name="phash_invalid_status">Resolver returned an invalid task status</string>
@@ -143,4 +145,5 @@
     <string name="phash_failed_with_code">Video matching failed (%1$s)</string>
     <string name="phash_state">Resolver task state: %1$s</string>
     <string name="phash_timeout">Video matching timed out</string>
+    <string name="phash_observation_ended">Video matching continues on Resolver; local observation ended</string>
 </resources>

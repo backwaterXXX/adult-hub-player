@@ -114,7 +114,7 @@ fun MobileAppNavigation(modifier: Modifier = Modifier) {
                 )
             ) { back ->
                 val vm: LibraryViewModel = koinViewModel()
-                MobileLibraryScreen(vm, back.arguments?.getString("categoryId"), onItem = { nav.navigateMobile(Screen.ItemDetail.createRoute(it)) }, onPlay = { nav.navigateMobile(Screen.Player.createRoute(it)) }, onPerson = { id, name -> nav.navigateMobile(Screen.PersonDetail.createRoute(id, name)) })
+                MobileLibraryScreen(vm, back.arguments?.getString("categoryId"), onItem = { nav.navigateMobile(Screen.ItemDetail.createRoute(it)) }, onPlay = { nav.navigateMobile(Screen.Player.createRoute(it)) }, onPerson = { id, name -> nav.navigateMobile(Screen.PersonDetail.createRoute(id, name)) }, isCurrentDestination = rememberIsCurrentDestination(nav, back))
             }
             composable(
                 Screen.Search.route,
@@ -149,7 +149,8 @@ fun MobileAppNavigation(modifier: Modifier = Modifier) {
                     onPlay = { id, resume -> nav.navigateMobile(Screen.Player.createRoute(id, resume)) },
                     onItem = { nav.navigateMobile(Screen.ItemDetail.createRoute(it)) },
                     onPerson = { id, name -> nav.navigateMobile(Screen.PersonDetail.createRoute(id, name)) },
-                    onSearch = { nav.navigateMobile(Screen.Search.createRoute(it)) }
+                    onSearch = { nav.navigateMobile(Screen.Search.createRoute(it)) },
+                    isCurrentDestination = rememberIsCurrentDestination(nav, back)
                 )
             }
             composable(Screen.PersonDetail.route, arguments = listOf(navArgument("personId") { type = NavType.StringType }, navArgument("personName") { type = NavType.StringType })) { back ->

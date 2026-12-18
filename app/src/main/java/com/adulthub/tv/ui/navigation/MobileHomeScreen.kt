@@ -51,7 +51,7 @@ fun MobileHomeScreen(
         if (isCurrentDestination) {
             if (hasBeenCurrentDestination) {
                 delay(500L)
-                vm.loadWatchHistory()
+                vm.refreshVisible()
             }
             hasBeenCurrentDestination = true
         }

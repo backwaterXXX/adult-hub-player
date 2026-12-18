@@ -6,9 +6,9 @@ import com.adulthub.tv.data.local.StoredPhashJob
  * The total budget of one video matching task.
  *
  * The budget has two bounds: a task may not live longer than [totalLifetimeMs] and
- * it may not be polled more than [maxPolls] times in one process. Without a bound a
- * task that the resolver never finishes would be polled for the whole life of the
- * app and would be started again at every launch.
+ * it may not be polled more than [maxPolls] times across process restarts. Without a
+ * bound a task that the resolver never finishes would be polled for the whole life of
+ * the app and would be started again at every launch.
  *
  * The budget only bounds what the app does. The resolver keeps working on the task,
  * so a thumbnail that is computed later is still written by the server.
@@ -32,8 +32,9 @@ data class PhashBudget(
      */
     fun isExhausted(startedAtMs: Long, nowMs: Long, polls: Int): Boolean = isExpired(startedAtMs, nowMs) || polls >= maxPolls
 
-    /** True when a stored task may be continued when the app starts. */
-    fun mayResume(record: StoredPhashJob, nowMs: Long): Boolean = !isExpired(record.startedAt, nowMs)
+    /** True when a stored task still has budget to be observed again. */
+    fun mayResume(record: StoredPhashJob, nowMs: Long): Boolean =
+        !isExhausted(record.startedAt, nowMs, record.polls)
 
     companion object {
         /**
@@ -44,7 +45,7 @@ data class PhashBudget(
          */
         const val DEFAULT_TOTAL_LIFETIME_MS = 15 * 60 * 1000L
 
-        /** The number of status requests of one task in one process. */
+        /** The number of status requests of one task across process restarts. */
         const val DEFAULT_MAX_POLLS = 120
     }
 }

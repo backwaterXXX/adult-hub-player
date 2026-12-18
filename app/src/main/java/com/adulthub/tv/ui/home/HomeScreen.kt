@@ -148,9 +148,10 @@ fun HomeScreen(
         if (isCurrentDestination) {
             if (hasBeenCurrentDestination) {
                 runCatching { homeFocusRequester.restoreFocusedChild() }
-                // Give the playback-stop report time to update the watch position.
+                // Give the playback-stop report time to update the watch position,
+                // then refresh visible sections in place (focus/scroll stay intact).
                 delay(500L)
-                viewModel.loadWatchHistory()
+                viewModel.refreshVisible()
                 pendingHistoryFocusRestore = true
                 if (discoverFocusedItemId != null) {
                     pendingDiscoverFocusRestore = true

@@ -17,6 +17,8 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
+import com.adulthub.tv.data.network.ImageTokenOriginPolicy
+import com.adulthub.tv.data.resolver.PhashEndpointResolver
 import org.koin.compose.koinInject
 
 /**
@@ -42,6 +44,7 @@ fun CatalogArtwork(
     val context = LocalContext.current
     val settingsDataStore: SettingsDataStore = koinInject()
     val clientManager: AdultHubClientManager = koinInject()
+    val endpointResolver: PhashEndpointResolver = koinInject()
     val telegramVideoId = providerVideoId?.takeIf { it.isNotBlank() }
         ?: itemId?.takeIf { it.startsWith("telegram:") }?.removePrefix("telegram:")
     var phashThumbnailUrl by remember(itemId) { mutableStateOf<String?>(null) }
@@ -54,10 +57,8 @@ fun CatalogArtwork(
         val rawId = telegramVideoId ?: return@LaunchedEffect
         if (!usePhashThumbnail || phashThumbnailUrl != null) return@LaunchedEffect
         runCatching {
-            val configured = settingsDataStore.getResolverBaseUrl().trimEnd('/')
-            val base = settingsDataStore.requireAllowedServiceUrl(configured).normalized.trimEnd('/')
             val videoId = if (rawId.startsWith("telegram:")) rawId else "telegram:$rawId"
-            phashThumbnailUrl = "$base/admin/api/v2/video-phash/thumbnail?video_id=${Uri.encode(videoId)}"
+            phashThumbnailUrl = endpointResolver.thumbnailUrlForConfiguredResolver(Uri.encode(videoId))
         }
     }
 
@@ -76,13 +77,19 @@ fun CatalogArtwork(
                 .data(url)
                 .size(targetWidth, targetHeight)
                 .apply {
-                    clientManager.currentAccessToken?.takeIf { it.isNotBlank() }?.let {
-                        httpHeaders(
-                            NetworkHeaders.Builder()
-                                .set("Authorization", "Bearer $it")
-                                .build()
-                        )
-                    }
+                    val trustedOrigins = listOf(
+                        clientManager.currentServerUrl,
+                        settingsDataStore.resolverBaseUrlSnapshot()
+                    )
+                    clientManager.currentAccessToken
+                        ?.takeIf { it.isNotBlank() && ImageTokenOriginPolicy.allows(url, trustedOrigins) }
+                        ?.let {
+                            httpHeaders(
+                                NetworkHeaders.Builder()
+                                    .set("Authorization", "Bearer $it")
+                                    .build()
+                            )
+                        }
                 }
                 .build()
         }

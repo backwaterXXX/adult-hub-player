@@ -31,7 +31,11 @@ data class StoredPhashJob(
      * budget measures the life of the task. Records of an earlier version have no
      * start time and use the time of their last change.
      */
-    val startedAt: Long = updatedAt
+    val startedAt: Long = updatedAt,
+    /** Status requests sent for this task, kept across restarts. */
+    val polls: Int = 0,
+    /** API prefix the task was submitted to: "v1" or "legacy". */
+    val apiMode: String? = null
 )
 
 /** Persists resolver job IDs so polling can resume after navigation or process death. */
@@ -75,7 +79,15 @@ class PhashJobStore(
             } else {
                 record.startedAt
             }
-            records[record.videoId] = record.copy(updatedAt = System.currentTimeMillis(), startedAt = startedAt)
+            val sameJob = existing != null && existing.jobId != null && existing.jobId == record.jobId
+            val polls = if (sameJob) maxOf(existing!!.polls, record.polls) else record.polls
+            val apiMode = record.apiMode ?: existing?.apiMode
+            records[record.videoId] = record.copy(
+                updatedAt = System.currentTimeMillis(),
+                startedAt = startedAt,
+                polls = polls,
+                apiMode = apiMode
+            )
             val trimmed = records.values.sortedByDescending { it.updatedAt }.take(MAX_JOBS)
             prefs[jobsKey(accountKey)] = json.encodeToString(trimmed)
         }

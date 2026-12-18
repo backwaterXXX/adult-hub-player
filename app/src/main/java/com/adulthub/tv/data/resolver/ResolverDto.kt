@@ -64,7 +64,9 @@ data class PhashGenerationDto(
 @Serializable
 data class PhashJobStatusDto(
     @SerialName("ok") val ok: Boolean = false,
-    @SerialName("job") val job: PhashJobDto? = null
+    @SerialName("job") val job: PhashJobDto? = null,
+    @SerialName("deferred") val deferred: Boolean = false,
+    @SerialName("retry_after_seconds") val retryAfterSeconds: Int? = null
 )
 
 @Serializable
@@ -74,7 +76,9 @@ data class PhashJobDto(
     @SerialName("state") val state: String,
     @SerialName("decoder_profile") val decoderProfile: String? = null,
     @SerialName("error_code") val errorCode: String? = null,
-    @SerialName("thumbnail_ready") val thumbnailReady: Boolean = false
+    @SerialName("thumbnail_ready") val thumbnailReady: Boolean = false,
+    @SerialName("deferred") val deferred: Boolean = false,
+    @SerialName("retry_after_seconds") val retryAfterSeconds: Int? = null
 )
 
 @Serializable

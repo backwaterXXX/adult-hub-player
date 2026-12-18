@@ -64,6 +64,18 @@ internal class ActorsTabController(
         }
     }
 
+    fun cancel() {
+        actorsLoadGeneration += 1
+        actorsLoadJob?.cancel()
+        actorsLoadJob = null
+        actorSearchJob?.cancel()
+        actorSearchJob = null
+    }
+
+    fun refreshVisible() {
+        if (uiState.value.actorsState.allPersons.isNotEmpty()) loadActors(reset = true)
+    }
+
     fun loadMoreActors() = loadActors(reset = false)
 
     fun selectAlphabetLetter(letter: Char?) {

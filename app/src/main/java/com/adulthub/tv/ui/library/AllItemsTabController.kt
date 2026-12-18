@@ -225,6 +225,85 @@ internal class AllItemsTabController(
         }
     }
 
+    fun cancel() {
+        allItemsGeneration += 1
+        allItemsLoadJob?.cancel()
+        allItemsLoadJob = null
+        allItemsRequestInFlight = false
+    }
+
+    /**
+     * Refreshes only the already loaded range of the current view, keeping the
+     * visible items on screen until the answer arrives so focus and scroll survive.
+     */
+    fun refreshLoaded() {
+        val currentState = uiState.value.allState
+        if (currentState.items.isEmpty() || currentState.isLoading) return
+        allItemsGeneration += 1
+        allItemsLoadJob?.cancel()
+        allItemsRequestInFlight = false
+        val generation = allItemsGeneration
+        val loadedCount = currentState.rawItems.size.coerceAtLeast(currentState.items.size)
+            .coerceIn(1, 100)
+        allItemsRequestInFlight = true
+        allItemsLoadJob = scope.launch {
+            val filters = buildSet {
+                if (currentState.hiddenOnly) add(ItemFilter.IS_HIDDEN)
+                if (currentState.favoritesOnly) add(ItemFilter.IS_FAVORITE)
+                if (currentState.unwatchedOnly) add(ItemFilter.IS_UNPLAYED)
+            }
+            val result = libraryRepository.getItems(
+                startIndex = 0,
+                limit = loadedCount,
+                sortBy = currentState.sortBy,
+                sortOrder = currentState.sortOrder,
+                filters = filters,
+                genreIds = listOfNotNull(currentState.selectedGenre?.id?.toUuidOrNull()),
+                studioIds = listOfNotNull(currentState.selectedStudio?.id?.toUuidOrNull()),
+                personIds = listOfNotNull(currentState.selectedPerformer?.id?.toUuidOrNull()),
+                category = currentState.selectedGenre?.name,
+                studio = currentState.selectedStudio?.name,
+                performerId = currentState.selectedPerformer?.id,
+                minDuration = currentState.durationFilter.minMinutes?.takeIf { it > 0 }?.times(60),
+                maxDuration = currentState.durationFilter.maxMinutes?.times(60),
+                quality = currentState.quality.queryValue
+            )
+            if (generation != allItemsGeneration) return@launch
+            allItemsRequestInFlight = false
+            result.onSuccess { page ->
+                uiState.update { state ->
+                    if (state.allState.sortBy != currentState.sortBy ||
+                        state.allState.sortOrder != currentState.sortOrder ||
+                        state.allState.selectedGenre != currentState.selectedGenre ||
+                        state.allState.selectedStudio != currentState.selectedStudio ||
+                        state.allState.selectedPerformer != currentState.selectedPerformer ||
+                        state.allState.quality != currentState.quality ||
+                        state.allState.durationFilter != currentState.durationFilter
+                    ) return@update state
+                    val filtered = applyAllItemsFilters(
+                        page.items,
+                        state.allState.durationFilter,
+                        if (state.allState.hiddenOnly) emptySet() else state.allState.excludedTags,
+                        state.allState.unwatchedOnly
+                    )
+                    state.copy(
+                        allState = state.allState.copy(
+                            rawItems = page.items,
+                            items = filtered,
+                            totalCount = page.totalRecordCount,
+                            startIndex = 0,
+                            nextStartIndex = page.nextStartIndex,
+                            hasMore = page.nextStartIndex < page.totalRecordCount,
+                            isLoading = false,
+                            isLoadingMore = false,
+                            errorMessage = null
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun setDurationFilter(filter: DurationFilter) {
         if (uiState.value.allState.durationFilter == filter) return
         // Duration bounds are applied by the backend, so the page has to be

@@ -73,6 +73,18 @@ class PhashBudgetTest {
     }
 
     @Test
+    fun `persisted polls count against the budget after a restart`() {
+        val exhausted = StoredPhashJob(
+            videoId = "video-1",
+            jobId = "job-1",
+            state = "processing",
+            startedAt = 1_000L,
+            polls = 3
+        )
+        assertFalse(budget.mayResume(exhausted, nowMs = 2_000L))
+    }
+
+    @Test
     fun `the default budget is generous enough for a slow resolver`() {
         val default = PhashBudget()
 

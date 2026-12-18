@@ -53,6 +53,7 @@ import com.adulthub.tv.R
 import com.adulthub.tv.player.PlaybackTechnicalInfo
 import com.adulthub.tv.ui.theme.NeonPink
 import com.adulthub.tv.ui.theme.SurfaceDark
+import java.util.Locale
 
 @Composable
 fun ResumePlaybackDialog(
@@ -275,12 +276,16 @@ private fun PlaybackTechStatsRows(technicalInfo: PlaybackTechnicalInfo) {
         }
         TechnicalInfoRow(
             label = stringResource(R.string.player_tech_rebuffering),
-            value = pluralStringResource(
-                R.plurals.player_tech_rebuffer_events,
-                technicalInfo.rebufferCount,
-                technicalInfo.rebufferCount,
-                technicalInfo.rebufferDurationMs / 1000
-            )
+            value = if (technicalInfo.hasRenderedFirstFrame) {
+                pluralStringResource(
+                    R.plurals.player_tech_rebuffer_events,
+                    technicalInfo.rebufferCount,
+                    technicalInfo.rebufferCount,
+                    technicalInfo.rebufferDurationMs / 1000
+                )
+            } else {
+                stringResource(R.string.player_tech_unknown)
+            }
         )
         technicalInfo.lastSeekBufferDurationMs?.let { seekBufferMs ->
             TechnicalInfoRow(
@@ -300,7 +305,10 @@ private fun PlaybackTechStatsRows(technicalInfo: PlaybackTechnicalInfo) {
                 )
             )
         }
-        TechnicalInfoRow(label = stringResource(R.string.player_tech_dropped_frames), value = "${technicalInfo.droppedFrames}")
+        TechnicalInfoRow(
+            label = stringResource(R.string.player_tech_dropped_frames),
+            value = if (technicalInfo.droppedFramesMeasured) "${technicalInfo.droppedFrames}" else stringResource(R.string.player_tech_unknown)
+        )
         TechnicalInfoRow(label = stringResource(R.string.player_tech_resolution), value = technicalInfo.resolution)
         TechnicalInfoRow(label = stringResource(R.string.player_tech_quality), value = technicalInfo.qualityLabel)
         TechnicalInfoRow(label = stringResource(R.string.player_tech_video_codec), value = technicalInfo.videoCodec)
@@ -318,7 +326,9 @@ private fun PlaybackTechStatsRows(technicalInfo: PlaybackTechnicalInfo) {
         }
         TechnicalInfoRow(
             label = stringResource(R.string.player_tech_buffer_ahead),
-            value = stringResource(R.string.player_tech_value_seconds, technicalInfo.bufferHealthMs / 1000)
+            value = technicalInfo.bufferHealthMs?.let { ms ->
+                String.format(Locale.US, "%.1f s", ms / 1000.0)
+            } ?: stringResource(R.string.player_tech_unknown)
         )
         TechnicalInfoRow(label = stringResource(R.string.player_tech_container), value = technicalInfo.container)
         TechnicalInfoRow(label = stringResource(R.string.player_tech_file_size), value = technicalInfo.fileSize)

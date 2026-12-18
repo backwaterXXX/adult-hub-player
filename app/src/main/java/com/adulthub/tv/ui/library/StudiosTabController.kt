@@ -23,13 +23,44 @@ internal class StudiosTabController(
 ) {
 
     private var studioMoviesJob: Job? = null
+    private var studiosJob: Job? = null
+    private var studiosGeneration = 0L
+
+    fun cancel() {
+        studiosGeneration += 1
+        studiosJob?.cancel()
+        studiosJob = null
+        studioMoviesJob?.cancel()
+        studioMoviesJob = null
+    }
+
+    fun refreshVisible() {
+        val studio = uiState.value.studiosState.selectedStudio
+        if (studio == null) {
+            loadStudios()
+            return
+        }
+        studioMoviesJob?.cancel()
+        val loadedCount = uiState.value.studiosState.studioMovies.size.coerceIn(50, 100)
+        studioMoviesJob = scope.launch {
+            val result = studioRepository.getStudioMoviesPage(
+                studioName = studio.name,
+                startIndex = 0,
+                limit = loadedCount
+            )
+            uiState.update { state -> state.withStudioMoviesResult(studio, result, reset = true, startIndex = 0) }
+        }
+    }
 
     fun loadStudios() {
-        scope.launch {
+        studiosJob?.cancel()
+        val generation = ++studiosGeneration
+        studiosJob = scope.launch {
             uiState.update { state ->
                 state.copy(studiosState = state.studiosState.copy(isLoading = true, errorMessage = null))
             }
             val result = studioRepository.getStudios(limit = 100, includeMovieCounts = true)
+            if (generation != studiosGeneration) return@launch
             uiState.update { state ->
                 result.fold(
                     onSuccess = { studios ->

@@ -339,11 +339,65 @@ class HomeViewModelTest {
         job.cancel()
     }
 
+    @Test
+    fun `refreshVisible keeps the discover seed and refreshes visible sections in place`() = runTest(testDispatcher) {
+        fakeLibraryRepository.discoverResult = Result.success(
+            com.adulthub.tv.data.api.CatalogDiscoverResponseDto(
+                seed = "seed-1",
+                sections = listOf(
+                    com.adulthub.tv.data.api.CatalogDiscoverSectionDto(
+                        id = "long_films",
+                        title = "Long films",
+                        items = listOf(com.adulthub.tv.data.api.CatalogVideoItemDto(id = "old", title = "Old title"))
+                    )
+                )
+            )
+        )
+        val viewModel = HomeViewModel(
+            libraryRepository = fakeLibraryRepository,
+            personRepository = fakePersonRepository,
+            settingsDataStore = settingsDataStore,
+            clientManager = clientManager,
+            context = context
+        )
+        advanceUntilIdle()
+        val requestsBefore = fakeLibraryRepository.latestRequests
+        val revisionBefore = viewModel.uiState.value.catalogRevision
+        assertTrue(fakeLibraryRepository.discoverSeeds.isNotEmpty() && fakeLibraryRepository.discoverSeeds.all { it == null })
+
+        fakeLibraryRepository.latestResult = Result.success(listOf(sampleItem.copy(title = "Changed title")))
+        fakeLibraryRepository.discoverResult = Result.success(
+            com.adulthub.tv.data.api.CatalogDiscoverResponseDto(
+                seed = "seed-1",
+                sections = listOf(
+                    com.adulthub.tv.data.api.CatalogDiscoverSectionDto(
+                        id = "long_films",
+                        title = "Long films",
+                        items = listOf(com.adulthub.tv.data.api.CatalogVideoItemDto(id = "old", title = "New title"))
+                    )
+                )
+            )
+        )
+        viewModel.refreshVisible()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals("seed-1", fakeLibraryRepository.discoverSeeds.last())
+        assertEquals(requestsBefore + 1, fakeLibraryRepository.latestRequests)
+        assertEquals("Changed title", state.latestSection.items.first().title)
+        assertEquals("New title", state.discoverRows.first().items.first().title)
+        assertEquals(revisionBefore + 1L, state.catalogRevision)
+        assertFalse(state.latestSection.isLoading)
+    }
+
     private class FakeLibraryRepository : LibraryRepository(mockk(relaxed = true), mockk(relaxed = true)) {
         var latestResult: Result<List<TvItem>> = Result.success(emptyList())
         var randomResult: Result<List<TvItem>> = Result.success(emptyList())
         var singleRandomResult: Result<TvItem?> = Result.success(null)
         var latestRequests = 0
+        var discoverResult: Result<com.adulthub.tv.data.api.CatalogDiscoverResponseDto> =
+            Result.success(com.adulthub.tv.data.api.CatalogDiscoverResponseDto())
+        val discoverSeeds = mutableListOf<String?>()
 
         override suspend fun getGenres(parentId: String?, limit: Int): Result<List<TvCategory>> = Result.success(emptyList())
 
@@ -377,9 +431,10 @@ class HomeViewModelTest {
             limitPerSection: Int,
             seed: String?,
             refresh: Boolean
-        ): Result<com.adulthub.tv.data.api.CatalogDiscoverResponseDto> = Result.success(
-            com.adulthub.tv.data.api.CatalogDiscoverResponseDto()
-        )
+        ): Result<com.adulthub.tv.data.api.CatalogDiscoverResponseDto> {
+            discoverSeeds += seed
+            return discoverResult
+        }
 
         override suspend fun getRandomItem(parentId: String?, excludeItemId: String?): Result<TvItem?> = singleRandomResult
     }

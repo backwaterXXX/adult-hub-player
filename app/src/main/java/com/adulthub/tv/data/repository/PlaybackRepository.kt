@@ -4,6 +4,8 @@ import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.PlaybackDescriptorDto
 import com.adulthub.tv.data.api.PlaybackQualityReportDto
+import com.adulthub.tv.data.api.PlaybackQualityReportV2Dto
+import com.adulthub.tv.data.api.playbackQualityMetricsVersionOf
 import com.adulthub.tv.data.api.PlaybackRenditionDto
 import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.api.WatchProgressUpdateDto
@@ -49,6 +51,9 @@ open class PlaybackRepository(
     private val itemDurations = BoundedLruCache<String, Int>(PLAYBACK_CACHE_LIMIT)
     private val itemPlayedStatus = BoundedLruCache<String, Boolean>(PLAYBACK_CACHE_LIMIT)
 
+    @Volatile
+    private var qualityMetricsCapability: Pair<SessionIdentity, Int>? = null
+
     /**
      * Drops the per-account playback caches. Durations and played flags belong to one
      * account: a played flag of the previous user must not leak into the watch-progress
@@ -57,6 +62,7 @@ open class PlaybackRepository(
     fun invalidateCache() {
         itemDurations.clear()
         itemPlayedStatus.clear()
+        qualityMetricsCapability = null
     }
 
     /**
@@ -289,6 +295,38 @@ open class PlaybackRepository(
             // the playback and is dropped if that session has since changed.
             val api = apiForOwner(owner) ?: return@capturePlaybackResult
             api.reportPlaybackQuality(report)
+            Unit
+        }
+    }
+
+    /**
+     * Confirms metrics_version=2 from /api/v1/version before sending the partial
+     * report. A failed probe or an older server keeps the client on the unchanged v1
+     * payload.
+     */
+    open suspend fun playbackQualityMetricsVersion(owner: SessionIdentity?): Int = withContext(Dispatchers.IO) {
+        val effectiveOwner = owner ?: currentSessionIdentity() ?: return@withContext 1
+        qualityMetricsCapability?.takeIf { it.first == effectiveOwner }?.let { return@withContext it.second }
+        val version = try {
+            val api = apiForOwner(effectiveOwner) ?: return@withContext 1
+            api.getVersion()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        val result = playbackQualityMetricsVersionOf(version)
+        qualityMetricsCapability = effectiveOwner to result
+        result
+    }
+
+    open suspend fun reportPlaybackQualityV2(
+        report: PlaybackQualityReportV2Dto,
+        owner: SessionIdentity?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        capturePlaybackResult {
+            val api = apiForOwner(owner) ?: return@capturePlaybackResult
+            api.reportPlaybackQualityV2(report)
             Unit
         }
     }

@@ -5,6 +5,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.withArtworkRefresh
+import com.adulthub.tv.data.local.AccountScope
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.ChannelSortMode
 import com.adulthub.tv.data.model.DurationFilter
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -46,7 +49,8 @@ class LibraryViewModel(
     private val clientManager: AdultHubClientManager,
     private val settingsDataStore: SettingsDataStore? = null,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
-    private val context: Application
+    private val context: Application,
+    private val accountScope: AccountScope? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryUiState())
@@ -118,6 +122,34 @@ class LibraryViewModel(
                 if (uiState.value.selectedTab == LibraryTab.RANDOM) shuffleRandom()
             }
         }
+        accountScope?.let { scope ->
+            viewModelScope.launch {
+                scope.sessionMarker.drop(1).collect {
+                    // Cancel requests of the previous account and drop their state;
+                    // controllers also guard their own generations against late answers.
+                    allItemsTab.cancel()
+                    randomTab.cancel()
+                    categoriesTab.cancel()
+                    studiosTab.cancel()
+                    actorsTab.cancel()
+                    channelsTab.cancel()
+                    _uiState.value = LibraryUiState()
+                }
+            }
+        }
+    }
+
+    /** Refreshes the visible fragment of the current tab without reloading the whole library. */
+    fun refreshVisible() {
+        when (_uiState.value.selectedTab) {
+            LibraryTab.ALL -> allItemsTab.refreshLoaded()
+            LibraryTab.RANDOM -> Unit // keep the sampled order/seed; details refresh separately
+            LibraryTab.CATEGORIES -> categoriesTab.refreshVisible()
+            LibraryTab.ACTORS -> actorsTab.refreshVisible()
+            LibraryTab.STUDIOS -> studiosTab.refreshVisible()
+            LibraryTab.CHANNELS -> channelsTab.refreshVisible()
+        }
+        _uiState.update { it.copy(catalogRevision = it.catalogRevision + 1L) }
     }
 
     private fun observeSettings(settings: SettingsDataStore) {
@@ -301,7 +333,10 @@ class LibraryViewModel(
 
     // --- NAVIGATION & IMAGES ---
 
-    fun getItemImageUrl(item: TvItem): String = clientManager.getItemImageUrl(item)
+    fun getItemImageUrl(item: TvItem): String = withArtworkRefresh(
+        clientManager.getItemImageUrl(item),
+        _uiState.value.catalogRevision
+    )
 
     fun getPersonImageUrl(person: TvPerson): String = if (!person.photoUrl.isNullOrBlank()) {
         clientManager.getPersonImageUrl(person.id, photoUrl = person.photoUrl, maxWidth = 300)

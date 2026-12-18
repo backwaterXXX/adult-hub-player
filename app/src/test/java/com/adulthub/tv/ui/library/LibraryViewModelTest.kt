@@ -395,6 +395,33 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `refreshVisible refreshes the loaded range in place and bumps artwork revision`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        val requestsBefore = fakeLibraryRepository.itemsRequestCount
+        val revisionBefore = viewModel.uiState.value.catalogRevision
+
+        fakeLibraryRepository.itemsPageResult = Result.success(
+            TvItemsPage(
+                items = listOf(sampleMovie1.copy(title = "Corrected title")),
+                totalRecordCount = 10,
+                startIndex = 0
+            )
+        )
+        viewModel.refreshVisible()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(requestsBefore + 1, fakeLibraryRepository.itemsRequestCount)
+        assertEquals(0, fakeLibraryRepository.requestedStartIndexes.last())
+        assertEquals("Corrected title", state.allState.items.first().title)
+        assertEquals(10, state.allState.totalCount)
+        assertTrue(state.allState.hasMore)
+        assertFalse(state.allState.isLoading)
+        assertEquals(revisionBefore + 1L, state.catalogRevision)
+    }
+
+    @Test
     fun `onMovieClicked records lastSelectedItemId on RANDOM tab`() = runTest(testDispatcher) {
         val viewModel = createViewModel()
         viewModel.selectTab(LibraryTab.RANDOM)

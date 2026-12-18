@@ -173,25 +173,35 @@ class PhashSessionTest {
         assertNull(jobStore.get(item.id, secondAccountKey))
         assertNotNull(jobStore.get(item.id, firstAccountKey))
 
-        // The status request never used the token of the new session.
-        assertTrue(tokenRequests.all { it == "Bearer token-one" })
+        // Every authenticated request stayed on the token of the first session.
+        val authenticatedRequests = tokenRequests.filter { it.isNotBlank() }
+        assertTrue(authenticatedRequests.isNotEmpty())
+        assertTrue(authenticatedRequests.all { it == "Bearer token-one" })
     }
 
     @Test
-    fun `a task that used up its budget is marked as timed out and is not polled again`() = runTest(timeout = 120.seconds) {
+    fun `a task that used up its budget ends observation without marking it failed`() = runTest(timeout = 120.seconds) {
         val api = mockk<ResolverApi>()
-        coEvery { api.generatePhash(any(), any()) } returns PhashGenerationDto(
+        coEvery { api.getVersion() } returns com.adulthub.tv.data.api.VersionDiscoveryDto(
+            serverVersion = "0.8.6",
+            endpoints = mapOf("video_phash" to "/api/v1/video-phash")
+        )
+        coEvery { api.generatePhashV1(any(), any()) } returns PhashGenerationDto(
             ok = true,
             jobId = "job-1",
             state = "queued"
         )
-        coEvery { api.getPhashJob(any(), any()) } returns PhashJobStatusDto(
+        coEvery { api.getPhashJobV1(any(), any()) } returns PhashJobStatusDto(
             ok = true,
             job = PhashJobDto(
                 id = "job-1",
                 videoId = "telegram:-100:1:1",
                 state = "processing"
             )
+        )
+        coEvery { api.getPhashThumbnailV1(any(), any()) } returns retrofit2.Response.error<okhttp3.ResponseBody>(
+            404,
+            "{}".toResponseBody("application/json".toMediaType())
         )
         val apiClient = mockk<ResolverApiClient>()
         every { apiClient.create(any()) } returns api
@@ -233,21 +243,22 @@ class PhashSessionTest {
         coordinator.enqueueGeneration(item, observedDurationMs = 600_000L)
         advanceTimeBy(6_000L)
 
-        // The task is stored as failed with the reason of the timeout, so it is not
-        // continued at the next start of the app.
+        // The end of the local budget neither marks the server task failed nor
+        // removes it; the next visit can still discover a ready thumbnail.
         val accountKey = AccountScope.keyOf(firstSession)
         val record = jobStore.get(item.id, accountKey)
-        assertEquals("failed", record?.state)
-        assertEquals("timeout", record?.errorCode)
+        assertEquals("queued", record?.state)
+        assertNull(record?.errorCode)
+        assertEquals(1, record?.polls)
 
-        // The status of the task is terminal and readable.
+        // The status ends local observation locally and is not an error.
         val status = coordinator.jobStatuses.value[item.id]
         assertNotNull(status)
-        assertTrue(status!!.terminal)
-        assertEquals("Video matching timed out", status.message)
+        assertTrue(!status!!.terminal)
 
-        // The task was polled once only.
-        coVerify(exactly = 1) { api.getPhashJob(any(), any()) }
+        // The task was polled once only and posted once only.
+        coVerify(exactly = 1) { api.getPhashJobV1(any(), any()) }
+        coVerify(exactly = 1) { api.generatePhashV1(any(), any()) }
     }
 
     @Test

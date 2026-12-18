@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -122,7 +123,7 @@ class PlayerManager(
             droppedFrames: Int,
             elapsedMs: Long
         ) {
-            metrics.totalDroppedFrames += droppedFrames
+            metrics.onDroppedFrames(droppedFrames)
         }
     }
 
@@ -140,6 +141,10 @@ class PlayerManager(
 
     private val _durationMs = MutableStateFlow(0L)
     val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
+
+    /** Bumped on every seek/media change so the Info HUD drops its old buffer sample. */
+    private val _seekRevision = MutableStateFlow(0L)
+    val seekRevision: StateFlow<Long> = _seekRevision.asStateFlow()
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
@@ -216,6 +221,7 @@ class PlayerManager(
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 metrics.onSeekDiscontinuity()
+                _seekRevision.update { it + 1 }
                 pendingSeekCompletionJob?.cancel()
                 pendingSeekCompletionJob = coroutineScope.launch(Dispatchers.Main) {
                     delay(SEEK_BUFFER_CORRELATION_WINDOW_MS)
@@ -458,6 +464,7 @@ class PlayerManager(
         check(!released) { "Cannot start playback after PlayerManager.release()" }
         _errorMessage.value = null
         _durationMs.value = 0L
+        _seekRevision.update { it + 1 }
         pendingSeekCompletionJob?.cancel()
         pendingSeekCompletionJob = null
         metrics.resetForAttempt()

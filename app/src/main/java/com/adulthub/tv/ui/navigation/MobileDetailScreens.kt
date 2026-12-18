@@ -21,6 +21,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -69,11 +72,19 @@ fun MobileItemDetailScreen(
     onPlay: (String, Boolean?) -> Unit,
     onItem: (String) -> Unit,
     onPerson: (String, String) -> Unit,
-    onSearch: (String) -> Unit
+    onSearch: (String) -> Unit,
+    isCurrentDestination: Boolean = true
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val prewarmActivate = LocalPlaybackActivatePrewarm.current
+    var hasBeenCurrentDestination by rememberSaveable(itemId) { mutableStateOf(false) }
     LaunchedEffect(itemId) { vm.loadDetails(itemId) }
+    LaunchedEffect(isCurrentDestination, itemId) {
+        if (isCurrentDestination) {
+            if (hasBeenCurrentDestination) vm.loadDetails(itemId, refresh = true)
+            hasBeenCurrentDestination = true
+        }
+    }
     // Opening the details screen means a play is one tap away: warm the
     // stream in the background, deduped with the card-click hint.
     LaunchedEffect(itemId) {

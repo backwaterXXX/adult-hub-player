@@ -73,6 +73,13 @@ internal class RandomTabController(
         }
     }
 
+    fun cancel() {
+        generation += 1
+        loadJob?.cancel()
+        loadJob = null
+    }
+
+    fun shuffle() = loadRandom(reset = true)
     fun shuffle() = loadRandom(reset = true)
 
     /** The first page needs the catalogue size to pick an offset inside it. */

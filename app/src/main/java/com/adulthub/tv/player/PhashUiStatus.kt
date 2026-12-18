@@ -32,5 +32,16 @@ internal fun phashStatusFor(
         terminal = true
     )
 
+    "unavailable" -> PhashUiStatus(
+        when (record.errorCode) {
+            "task_gone" -> context.getString(R.string.phash_task_gone)
+            "rejected" -> context.getString(R.string.phash_rejected_task)
+            "no_task_id" -> context.getString(R.string.phash_no_task_id)
+            "unauthorized" -> context.getString(R.string.phash_jellyfin_rejected)
+            else -> context.getString(R.string.phash_status_unavailable)
+        },
+        terminal = true
+    )
+
     else -> PhashUiStatus(context.getString(R.string.phash_state, record.state))
 }

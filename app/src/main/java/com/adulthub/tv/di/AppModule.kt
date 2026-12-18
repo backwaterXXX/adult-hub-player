@@ -14,6 +14,7 @@ import com.adulthub.tv.data.local.UserScopedDataMigration
 import com.adulthub.tv.data.local.WatchHistoryStore
 import com.adulthub.tv.data.network.CleartextOriginInterceptor
 import com.adulthub.tv.data.resolver.DynamicResolverApi
+import com.adulthub.tv.data.resolver.PhashEndpointResolver
 import com.adulthub.tv.data.resolver.ResolverApi
 import com.adulthub.tv.data.resolver.ResolverApiClient
 import com.adulthub.tv.data.update.AppUpdateManager
@@ -66,6 +67,7 @@ val appModule = module {
             .build()
     }
     single { AppUpdateManager(get(), get(), get(), androidContext()) }
+    single { PhashEndpointResolver(apiClient = get(), settingsDataStore = get()) }
     single {
         com.adulthub.tv.player.PhashCoordinator(
             authDataStore = get(),
@@ -75,7 +77,8 @@ val appModule = module {
             applicationScope = get(),
             jobStore = get(),
             accountScope = get(),
-            context = androidContext()
+            context = androidContext(),
+            endpointResolver = get()
         )
     }
     single<ResolverApi> { DynamicResolverApi(get(), get()) }
