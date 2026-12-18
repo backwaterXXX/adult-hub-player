@@ -146,14 +146,11 @@ class PhashCoordinator(
         }
     }
 
-    internal suspend fun normalizedBaseUrl(resolverUrl: String): String =
-        settingsDataStore.requireAllowedServiceUrl(resolverUrl).normalized.trimEnd('/')
+    internal suspend fun normalizedBaseUrl(resolverUrl: String): String = settingsDataStore.requireAllowedServiceUrl(resolverUrl).normalized.trimEnd('/')
 
-    internal suspend fun isOwnerCurrent(owner: SessionOwner?): Boolean =
-        owner == null || (accountScope?.isCurrent(owner) ?: true)
+    internal suspend fun isOwnerCurrent(owner: SessionOwner?): Boolean = owner == null || (accountScope?.isCurrent(owner) ?: true)
 
-    internal fun observationEndedStatus(): PhashUiStatus =
-        PhashUiStatus(context.getString(R.string.phash_observation_ended))
+    internal fun observationEndedStatus(): PhashUiStatus = PhashUiStatus(context.getString(R.string.phash_observation_ended))
 
     internal fun setStatus(videoId: String, status: PhashUiStatus) {
         _jobStatuses.update { current ->

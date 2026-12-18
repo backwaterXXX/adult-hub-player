@@ -136,12 +136,18 @@ private suspend fun startNewPhashJob(
     val durationUs = requestedDurationUs ?: 0L
     when {
         !enabled -> Unit
+
         durationUs <= 0L -> Log.i(PHASH_TAG, "skipped: duration unavailable")
+
         coordinator.authDataStore.getAuthState() !is AuthState.Authenticated ->
             coordinator.setStatus(videoId, PhashUiStatus(coordinator.context.getString(R.string.phash_sign_in_to_queue)))
+
         token == null -> coordinator.setStatus(videoId, PhashUiStatus(coordinator.context.getString(R.string.phash_sign_in_to_queue)))
+
         resolverUrl.isBlank() -> coordinator.setStatus(videoId, PhashUiStatus(coordinator.context.getString(R.string.phash_set_resolver_url)))
+
         !coordinator.isOwnerCurrent(owner) -> Unit
+
         else -> enqueueNewPhashJob(
             coordinator,
             videoId,
@@ -247,6 +253,7 @@ private suspend fun submitEnqueueOnce(
                 }
 
                 is CancellationException -> throw error
+
                 is HttpException -> {
                     if (coordinator.isOwnerCurrent(owner)) {
                         handleEnqueueHttpError(
@@ -295,11 +302,14 @@ private suspend fun handleEnqueueResponse(
 ) {
     when {
         !coordinator.isOwnerCurrent(owner) -> Unit
+
         !response.ok -> {
             saveUnavailablePhashJob(coordinator, videoId, accountKey, durationUs, startedAt, mode, "rejected")
             coordinator.setStatus(videoId, PhashUiStatus(coordinator.context.getString(R.string.phash_rejected_task)))
         }
+
         response.jobId.isNullOrBlank() -> handleEnqueueWithoutJobId(coordinator, response, videoId, accountKey, durationUs, startedAt, mode)
+
         else -> {
             val jobId = response.jobId.orEmpty()
             val state = response.state.orEmpty().lowercase()

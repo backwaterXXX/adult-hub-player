@@ -15,13 +15,13 @@ import com.adulthub.tv.data.model.TvPersonRole
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.ui.components.userFacingMessage
 import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -93,8 +93,7 @@ class ItemDetailViewModel(
         }
     }
 
-    private fun loadedDetailState(state: ItemDetailUiState, item: TvItem, refresh: Boolean): ItemDetailUiState =
-        state.copy(
+    private fun loadedDetailState(state: ItemDetailUiState, item: TvItem, refresh: Boolean): ItemDetailUiState = state.copy(
             item = item,
             isFavorite = item.isFavorite,
             isLoading = false,
@@ -102,8 +101,7 @@ class ItemDetailViewModel(
             artworkRevision = if (refresh) state.artworkRevision + 1L else state.artworkRevision
         )
 
-    private fun failedDetailState(state: ItemDetailUiState, error: Throwable): ItemDetailUiState =
-        if (state.item != null) {
+    private fun failedDetailState(state: ItemDetailUiState, error: Throwable): ItemDetailUiState = if (state.item != null) {
             // A failed background refresh keeps the already visible details.
             state.copy(isLoading = false, errorMessage = null)
         } else {
@@ -354,8 +352,7 @@ class ItemDetailViewModel(
         }
     }
 
-    fun getItemImageUrl(item: TvItem): String =
-        withArtworkRefresh(clientManager.getItemImageUrl(item), _uiState.value.artworkRevision)
+    fun getItemImageUrl(item: TvItem): String = withArtworkRefresh(clientManager.getItemImageUrl(item), _uiState.value.artworkRevision)
 
     private companion object {
         /** The detail hero fills the screen, so it asks for the largest derivative. */

@@ -408,8 +408,7 @@ internal fun buildPlaybackQualityV1(
  * measured. Use v2 only when playback started and the renderer delivered a
  * dropped-frames sample; otherwise keep the historical v1 payload.
  */
-internal fun PlaybackTechnicalInfo.isPlaybackQualityV2Complete(): Boolean =
-    (firstFrameMs != null || hasRenderedFirstFrame) && droppedFramesMeasured
+internal fun PlaybackTechnicalInfo.isPlaybackQualityV2Complete(): Boolean = (firstFrameMs != null || hasRenderedFirstFrame) && droppedFramesMeasured
 
 /**
  * Metrics that the player did not observe stay null and are omitted from JSON,

@@ -18,11 +18,9 @@ data class VersionDiscoveryDto(
     @SerialName("endpoints") val endpoints: Map<String, String> = emptyMap()
 )
 
-fun VersionDiscoveryDto.booleanCapability(name: String): Boolean? =
-    (capabilities[name] as? JsonPrimitive)?.booleanOrNull
+fun VersionDiscoveryDto.booleanCapability(name: String): Boolean? = (capabilities[name] as? JsonPrimitive)?.booleanOrNull
 
-fun VersionDiscoveryDto.intCapability(name: String): Int? =
-    (capabilities[name] as? JsonPrimitive)?.intOrNull
+fun VersionDiscoveryDto.intCapability(name: String): Int? = (capabilities[name] as? JsonPrimitive)?.intOrNull
 
 /** The server advertises metrics_version=2 explicitly; no guessing from a version string. */
 fun playbackQualityMetricsVersionOf(version: VersionDiscoveryDto?): Int {

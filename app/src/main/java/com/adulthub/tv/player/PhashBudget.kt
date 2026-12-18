@@ -33,8 +33,7 @@ data class PhashBudget(
     fun isExhausted(startedAtMs: Long, nowMs: Long, polls: Int): Boolean = isExpired(startedAtMs, nowMs) || polls >= maxPolls
 
     /** True when a stored task still has budget to be observed again. */
-    fun mayResume(record: StoredPhashJob, nowMs: Long): Boolean =
-        !isExhausted(record.startedAt, nowMs, record.polls)
+    fun mayResume(record: StoredPhashJob, nowMs: Long): Boolean = !isExhausted(record.startedAt, nowMs, record.polls)
 
     companion object {
         /**

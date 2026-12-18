@@ -27,12 +27,10 @@ enum class PhashApiMode(val id: String) {
  * 401/403/429/5xx, redirects, disabled feature or a missing video) stays on the
  * new contract and is never retried with a second POST.
  */
-internal fun phashApiModeForVersion(version: VersionDiscoveryDto?): PhashApiMode? {
-    return when {
-        version == null -> null
-        hasExplicitPhashV1(version) -> PhashApiMode.V1
-        else -> modeForParsedVersion(parseServerVersion(version.serverVersion))
-    }
+internal fun phashApiModeForVersion(version: VersionDiscoveryDto?): PhashApiMode? = when {
+    version == null -> null
+    hasExplicitPhashV1(version) -> PhashApiMode.V1
+    else -> modeForParsedVersion(parseServerVersion(version.serverVersion))
 }
 
 private fun hasExplicitPhashV1(version: VersionDiscoveryDto): Boolean {
@@ -46,14 +44,12 @@ private fun hasExplicitPhashV1(version: VersionDiscoveryDto): Boolean {
     return capabilityV1 || endpointV1
 }
 
-private fun modeForParsedVersion(parsed: Triple<Int, Int, Int>?): PhashApiMode? {
-    return when {
-        parsed == null -> null
-        parsed.first > 0 -> PhashApiMode.V1
-        parsed.second > 8 -> PhashApiMode.V1
-        parsed.second == 8 && parsed.third >= 6 -> PhashApiMode.V1
-        else -> PhashApiMode.LEGACY
-    }
+private fun modeForParsedVersion(parsed: Triple<Int, Int, Int>?): PhashApiMode? = when {
+    parsed == null -> null
+    parsed.first > 0 -> PhashApiMode.V1
+    parsed.second > 8 -> PhashApiMode.V1
+    parsed.second == 8 && parsed.third >= 6 -> PhashApiMode.V1
+    else -> PhashApiMode.LEGACY
 }
 
 internal fun parseServerVersion(value: String?): Triple<Int, Int, Int>? {

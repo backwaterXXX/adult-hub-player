@@ -49,16 +49,15 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
-import org.koin.compose.koinInject
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
-import com.adulthub.tv.data.network.ImageTokenOriginPolicy
-import com.adulthub.tv.data.resolver.PhashEndpointResolver
 import com.adulthub.tv.data.model.ShuffleContextMode
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPerson
 import com.adulthub.tv.data.model.TvPersonRole
+import com.adulthub.tv.data.network.ImageTokenOriginPolicy
+import com.adulthub.tv.data.resolver.PhashEndpointResolver
 import com.adulthub.tv.ui.components.MovieCard
 import com.adulthub.tv.ui.components.PersonCard
 import com.adulthub.tv.ui.components.TvPrimaryButton
@@ -70,6 +69,7 @@ import com.adulthub.tv.ui.theme.OledBlack
 import com.adulthub.tv.ui.theme.SurfaceDark
 import com.adulthub.tv.ui.theme.TextPrimary
 import com.adulthub.tv.ui.theme.TextSecondary
+import org.koin.compose.koinInject
 
 @Composable
 internal fun ItemDetailHeroBackdrop(

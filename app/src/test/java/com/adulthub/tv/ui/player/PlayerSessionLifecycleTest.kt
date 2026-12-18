@@ -318,11 +318,12 @@ class PlayerSessionLifecycleTest {
     }
 }
 
-private class GatedProgressStore : TelegramProgressStore(
-    context = mockk(relaxed = true),
-    accountKeyProvider = com.adulthub.tv.data.local.AccountKeyProvider.ANONYMOUS,
-    dataStore = mockk(relaxed = true)
-) {
+private class GatedProgressStore :
+    TelegramProgressStore(
+        context = mockk(relaxed = true),
+        accountKeyProvider = com.adulthub.tv.data.local.AccountKeyProvider.ANONYMOUS,
+        dataStore = mockk(relaxed = true)
+    ) {
     val started = CompletableDeferred<Unit>()
     val gate = CompletableDeferred<Unit>()
     val recorded = mutableListOf<Long>()
@@ -347,7 +348,6 @@ private class GatedProgressStore : TelegramProgressStore(
         }
         recorded += positionMs
     }
-
 }
 
 private class FakeLifecycleLibraryRepository : LibraryRepository(mockk(relaxed = true), mockk(relaxed = true)) {

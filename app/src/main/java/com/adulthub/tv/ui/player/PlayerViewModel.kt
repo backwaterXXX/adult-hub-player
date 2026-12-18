@@ -21,10 +21,10 @@ import com.adulthub.tv.data.resolver.VideoVariant
 import com.adulthub.tv.data.resolver.VideoVariantsResult
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.player.PlaybackReporter
+import com.adulthub.tv.player.PlaybackTechnicalInfo
 import com.adulthub.tv.player.buildPlaybackQualityV1
 import com.adulthub.tv.player.buildPlaybackQualityV2
 import com.adulthub.tv.player.isPlaybackQualityV2Complete
-import com.adulthub.tv.player.PlaybackTechnicalInfo
 import com.adulthub.tv.ui.components.userFacingMessage
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException

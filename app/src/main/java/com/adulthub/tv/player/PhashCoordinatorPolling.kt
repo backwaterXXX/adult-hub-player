@@ -124,6 +124,7 @@ private suspend fun pollWaitDecision(
         }
 
         !ownerCurrent -> null
+
         !resolverSame -> {
             coordinator.setStatus(
                 context.videoId,
@@ -151,6 +152,7 @@ private suspend fun pollAfterWaitDecision(
         coordinator.settingsDataStore.getResolverBaseUrl() == context.resolverUrl
     return when {
         !ownerCurrent -> AfterWaitDecision(stop = true, before = null)
+
         exhausted -> {
             endObservation(coordinator, context.videoId, context.jobId, context.owner, context.accountKey, context.mode, polls)
             AfterWaitDecision(stop = true, before = null)
@@ -200,6 +202,7 @@ private suspend fun pollOnceStatus(
                     onStatusTimeout(coordinator, context.videoId, context.owner, currentBackoffMs)
 
                 is CancellationException -> throw error
+
                 is HttpException ->
                     onStatusHttpError(coordinator, context, error, currentPolls, currentBackoffMs)
 
@@ -225,6 +228,7 @@ private suspend fun handleStatusResponse(
     val unsupported = job?.decoderProfile?.let { it !in PhashCoordinator.SUPPORTED_DECODER_PROFILES } ?: false
     return when {
         !coordinator.isOwnerCurrent(context.owner) -> null
+
         invalid -> {
             coordinator.setStatus(
                 context.videoId,
@@ -344,6 +348,7 @@ private suspend fun onStatusHttpError(
     val code = error.code()
     return when {
         !coordinator.isOwnerCurrent(context.owner) -> null
+
         code == 401 || code == 403 -> {
             coordinator.setStatus(
                 context.videoId,
