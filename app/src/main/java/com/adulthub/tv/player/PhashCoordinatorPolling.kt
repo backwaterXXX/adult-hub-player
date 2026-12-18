@@ -245,17 +245,15 @@ private suspend fun handleStatusResponse(
             null
         }
 
-        else -> job?.let {
-            handleValidJobStatus(
-                coordinator,
-                context,
-                response,
-                it,
-                currentPolls,
-                previousState,
-                previousError
-            )
-        }
+        else -> handleValidJobStatus(
+            coordinator,
+            context,
+            response,
+            job,
+            currentPolls,
+            previousState,
+            previousError
+        )
     }
 }
 

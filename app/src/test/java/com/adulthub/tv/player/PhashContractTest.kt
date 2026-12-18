@@ -519,13 +519,13 @@ class PhashContractTest {
         var polls = 0
         coEvery { api.getVersion() } returns version("0.8.6")
         coEvery { api.generatePhashV1(any(), any()) } coAnswers {
-            val body = firstArg<PhashGenerationRequest>(1)
+            val body = secondArg<PhashGenerationRequest>()
             generated += body.videoId
             PhashGenerationDto(ok = true, jobId = "job:${body.videoId}", state = "queued")
         }
         coEvery { api.getPhashJobV1(any(), any()) } coAnswers {
             polls += 1
-            val jobId = firstArg<String>(1)
+            val jobId = secondArg<String>()
             val videoId = jobId.removePrefix("job:")
             PhashJobStatusDto(ok = true, job = PhashJobDto(id = jobId, videoId = videoId, state = "done"))
         }
