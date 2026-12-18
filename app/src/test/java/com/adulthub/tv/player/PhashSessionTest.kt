@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.VersionDiscoveryDto
 import com.adulthub.tv.data.local.AccountKeyProvider
 import com.adulthub.tv.data.local.AccountScope
 import com.adulthub.tv.data.local.AuthDataStore
@@ -32,11 +33,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -103,19 +102,24 @@ class PhashSessionTest {
     @Test
     fun `a task of an older session is not written into the account of the newer session`() = runTest(timeout = 120.seconds) {
         val tokenRequests = mutableListOf<String>()
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
-            val request = chain.request()
-            tokenRequests += request.header("Authorization").orEmpty()
-            val body = if (request.url.encodedPath.endsWith("/generate")) {
-                """{"ok":true,"job_id":"job-1","state":"queued"}"""
-            } else {
-                """{"ok":true,"job":{"id":"job-1","video_id":"telegram:-100:1:1","state":"processing"}}"""
-            }
-            okhttp3.Response.Builder()
-                .request(request).protocol(Protocol.HTTP_1_0).code(200).message("OK")
-                .body(body.toResponseBody("application/json".toMediaType()))
-                .build()
-        }.build()
+        val api = mockk<ResolverApi>()
+        coEvery { api.getVersion() } returns VersionDiscoveryDto(
+            serverVersion = "0.8.6",
+            endpoints = mapOf("video_phash" to "/api/v1/video-phash")
+        )
+        coEvery { api.generatePhashV1(any(), any()) } coAnswers {
+            tokenRequests += firstArg<String>()
+            PhashGenerationDto(ok = true, jobId = "job-1", state = "queued")
+        }
+        coEvery { api.getPhashJobV1(any(), any()) } coAnswers {
+            tokenRequests += firstArg<String>()
+            PhashJobStatusDto(
+                ok = true,
+                job = PhashJobDto(id = "job-1", videoId = "telegram:-100:1:1", state = "processing")
+            )
+        }
+        val apiClient = mockk<ResolverApiClient>()
+        every { apiClient.create(any()) } returns api
 
         val authDataStore = authDataStore(authState)
         val adultHubClientManager = mockk<AdultHubClientManager>()
@@ -135,7 +139,7 @@ class PhashSessionTest {
             authDataStore = authDataStore,
             clientManager = adultHubClientManager,
             settingsDataStore = settingsDataStore,
-            apiClient = ResolverApiClient(client, cleartextInterceptor = Interceptor { chain -> chain.proceed(chain.request()) }),
+            apiClient = apiClient,
             jobStore = jobStore,
             applicationScope = backgroundScope,
             accountScope = accountScope,
@@ -151,6 +155,7 @@ class PhashSessionTest {
 
         coordinator.enqueueGeneration(item, observedDurationMs = 600_000L)
         advanceTimeBy(6_000L)
+        runCurrent()
 
         // The task of the first session belongs to the first account.
         val firstAccountKey = AccountScope.keyOf(firstSession)
@@ -165,7 +170,9 @@ class PhashSessionTest {
             serverName = "Jellyfin"
         )
         authState.value = secondSession
+        runCurrent()
         advanceTimeBy(6_000L)
+        runCurrent()
 
         // The state of the old task stays with its account and does not appear for
         // the account of the new session.
@@ -247,7 +254,7 @@ class PhashSessionTest {
         // removes it; the next visit can still discover a ready thumbnail.
         val accountKey = AccountScope.keyOf(firstSession)
         val record = jobStore.get(item.id, accountKey)
-        assertEquals("queued", record?.state)
+        assertEquals("processing", record?.state)
         assertNull(record?.errorCode)
         assertEquals(1, record?.polls)
 

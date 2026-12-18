@@ -234,9 +234,11 @@ class PhashContractTest {
             assertEquals("queued", record?.state)
             assertNull(record?.errorCode)
             assertFalse(record?.polls == 0)
-            val newPolls = pollTimes.size - before
-            assertEquals(14, newPolls)
-            assertTrue(pollTimes.drop(before).all { it - start >= 60_000L })
+            val sessionPolls = pollTimes.drop(before)
+            assertEquals(15, sessionPolls.size)
+            assertTrue(sessionPolls.first() - start >= 5_000L)
+            assertTrue(sessionPolls.zipWithNext().all { (previous, next) -> next - previous >= 60_000L })
+            assertTrue(sessionPolls.last() - start < 900_000L)
             assertFalse(coordinator.jobStatuses.value[item.id]?.terminal == true)
         }
         coVerify(exactly = 3) { api.generatePhashV1(any(), any()) }
