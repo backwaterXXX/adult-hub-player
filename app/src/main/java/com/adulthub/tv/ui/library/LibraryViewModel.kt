@@ -144,15 +144,10 @@ class LibraryViewModel(
         // RANDOM keeps the sampled order/seed; details refresh separately.
         when (_uiState.value.selectedTab) {
             LibraryTab.ALL -> allItemsTab.refreshLoaded()
-
             LibraryTab.RANDOM -> Unit
-
             LibraryTab.CATEGORIES -> categoriesTab.refreshVisible()
-
             LibraryTab.ACTORS -> actorsTab.refreshVisible()
-
             LibraryTab.STUDIOS -> studiosTab.refreshVisible()
-
             LibraryTab.CHANNELS -> channelsTab.refreshVisible()
         }
         _uiState.update { it.copy(catalogRevision = it.catalogRevision + 1L) }
