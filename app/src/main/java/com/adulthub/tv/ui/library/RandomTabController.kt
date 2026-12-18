@@ -80,7 +80,6 @@ internal class RandomTabController(
     }
 
     fun shuffle() = loadRandom(reset = true)
-    fun shuffle() = loadRandom(reset = true)
 
     /** The first page needs the catalogue size to pick an offset inside it. */
     private suspend fun fetchFirstPage(state: AllItemsTabState): Result<RandomSample> = requestPage(state, offset = 0, limit = 1).mapCatching { probe ->
