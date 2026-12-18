@@ -141,10 +141,11 @@ class LibraryViewModel(
 
     /** Refreshes the visible fragment of the current tab without reloading the whole library. */
     fun refreshVisible() {
+        // RANDOM keeps the sampled order/seed; details refresh separately.
         when (_uiState.value.selectedTab) {
             LibraryTab.ALL -> allItemsTab.refreshLoaded()
 
-            LibraryTab.RANDOM -> Unit // keep the sampled order/seed; details refresh separately
+            LibraryTab.RANDOM -> Unit
 
             LibraryTab.CATEGORIES -> categoriesTab.refreshVisible()
 
