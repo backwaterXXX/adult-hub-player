@@ -28,25 +28,40 @@ enum class PhashApiMode(val id: String) {
  * new contract and is never retried with a second POST.
  */
 internal fun phashApiModeForVersion(version: VersionDiscoveryDto?): PhashApiMode? {
-    if (version == null) return null
-    val explicitV1 = version.booleanCapability("video_phash") == true ||
-        version.booleanCapability("video_phash_v1") == true ||
-        version.booleanCapability("video-phash") == true ||
-        version.endpoints.keys.any { it.contains("video-phash", ignoreCase = true) || it.contains("video_phash", ignoreCase = true) } ||
-        version.endpoints.values.any { it.contains("video-phash", ignoreCase = true) }
-    if (explicitV1) return PhashApiMode.V1
-    val parsed = parseServerVersion(version.serverVersion) ?: return null
-    val atLeast086 = parsed.first > 0 || (parsed.first == 0 && (parsed.second > 8 || (parsed.second == 8 && parsed.third >= 6)))
-    return if (atLeast086) PhashApiMode.V1 else PhashApiMode.LEGACY
+    val explicitV1 = version?.let { discovery ->
+        val capabilityV1 = discovery.booleanCapability("video_phash") == true ||
+            discovery.booleanCapability("video_phash_v1") == true ||
+            discovery.booleanCapability("video-phash") == true
+        val endpointV1 = discovery.endpoints.keys.any {
+            it.contains("video-phash", ignoreCase = true) || it.contains("video_phash", ignoreCase = true)
+        } ||
+            discovery.endpoints.values.any { it.contains("video-phash", ignoreCase = true) }
+        capabilityV1 || endpointV1
+    } ?: false
+    val parsed = version?.let { parseServerVersion(it.serverVersion) }
+    val atLeast086 = parsed?.let { parts ->
+        val majorPositive = parts.first > 0
+        val newerMinor = parts.first == 0 && parts.second > 8
+        val newerPatch = parts.first == 0 && parts.second == 8 && parts.third >= 6
+        majorPositive || newerMinor || newerPatch
+    } ?: false
+    return when {
+        version == null -> null
+        explicitV1 -> PhashApiMode.V1
+        parsed == null -> null
+        atLeast086 -> PhashApiMode.V1
+        else -> PhashApiMode.LEGACY
+    }
 }
 
 internal fun parseServerVersion(value: String?): Triple<Int, Int, Int>? {
-    val match = Regex("""^(\d+)\.(\d+)\.(\d+)""").find(value?.trim().orEmpty()) ?: return null
-    return Triple(
-        match.groupValues[1].toIntOrNull() ?: return null,
-        match.groupValues[2].toIntOrNull() ?: return null,
-        match.groupValues[3].toIntOrNull() ?: return null
-    )
+    val match = Regex("""^(\d+)\.(\d+)\.(\d+)""").find(value?.trim().orEmpty())
+    return match?.let { result ->
+        val major = result.groupValues[1].toIntOrNull()
+        val minor = result.groupValues[2].toIntOrNull()
+        val patch = result.groupValues[3].toIntOrNull()
+        if (major != null && minor != null && patch != null) Triple(major, minor, patch) else null
+    }
 }
 
 internal fun phashThumbnailUrl(baseUrl: String, mode: PhashApiMode, encodedVideoId: String): String {
@@ -58,21 +73,27 @@ internal fun phashThumbnailUrl(baseUrl: String, mode: PhashApiMode, encodedVideo
     return "$base$path?video_id=$encodedVideoId"
 }
 
+private val NOT_FOUND_BODIES = setOf(
+    "",
+    "not found",
+    """{"detail":"not found"}""",
+    """{"error":"not found"}""",
+    """{"message":"not found"}"""
+)
+
 /**
  * True only when the response cannot be a feature/resource error and therefore
  * proves that the new route does not exist on this server.
  */
 internal fun isUnambiguousMissingRoute(error: HttpException): Boolean {
     val code = error.code()
-    if (code != 404 && code != 405) return false
-    if (code == 405) return true
-    val raw = runCatching { error.response()?.errorBody()?.string() }.getOrNull().orEmpty()
+    val raw = if (code == 404) {
+        runCatching { error.response()?.errorBody()?.string() }.getOrNull().orEmpty()
+    } else {
+        ""
+    }
     val compact = raw.replace(Regex("""\s+"""), " ").trim().lowercase()
-    if (compact.isEmpty()) return true
-    return compact == "not found" ||
-        compact == """{"detail":"not found"}""" ||
-        compact == """{"error":"not found"}""" ||
-        compact == """{"message":"not found"}"""
+    return code == 405 || (code == 404 && compact in NOT_FOUND_BODIES)
 }
 
 open class PhashEndpointResolver(
@@ -93,21 +114,28 @@ open class PhashEndpointResolver(
         if (resolverUrl.isBlank()) return null
         return try {
             val base = normalizedBase(resolverUrl)
-            modes[base]?.let { return it }
-            val now = nowMs()
-            val checked = unknownCheckedAt[base]
-            if (checked != null && now - checked in 0 until UNKNOWN_RETRY_MS) return null
-            val version = withTimeout(VERSION_TIMEOUT_MS) {
-                apiClient.create(base).getVersion()
-            }
-            val mode = phashApiModeForVersion(version)
-            if (mode != null) {
-                modes[base] = mode
-                unknownCheckedAt.remove(base)
+            val cached = modes[base]
+            if (cached != null) {
+                cached
             } else {
-                unknownCheckedAt[base] = now
+                val now = nowMs()
+                val checked = unknownCheckedAt[base]
+                if (checked != null && now - checked in 0 until UNKNOWN_RETRY_MS) {
+                    null
+                } else {
+                    val version = withTimeout(VERSION_TIMEOUT_MS) {
+                        apiClient.create(base).getVersion()
+                    }
+                    val mode = phashApiModeForVersion(version)
+                    if (mode != null) {
+                        modes[base] = mode
+                        unknownCheckedAt.remove(base)
+                    } else {
+                        unknownCheckedAt[base] = now
+                    }
+                    mode
+                }
             }
-            mode
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

@@ -12,6 +12,7 @@ import com.adulthub.tv.data.model.TvStudio
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.PersonRepository
 import com.adulthub.tv.data.repository.StudioRepository
+import com.adulthub.tv.data.repository.TvItemsPage
 import com.adulthub.tv.ui.components.userFacingMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -247,11 +248,7 @@ internal class AllItemsTabController(
             .coerceIn(1, 100)
         allItemsRequestInFlight = true
         allItemsLoadJob = scope.launch {
-            val filters = buildSet {
-                if (currentState.hiddenOnly) add(ItemFilter.IS_HIDDEN)
-                if (currentState.favoritesOnly) add(ItemFilter.IS_FAVORITE)
-                if (currentState.unwatchedOnly) add(ItemFilter.IS_UNPLAYED)
-            }
+            val filters = allItemsFilterSet(currentState)
             val result = libraryRepository.getItems(
                 startIndex = 0,
                 limit = loadedCount,
@@ -270,36 +267,34 @@ internal class AllItemsTabController(
             )
             if (generation != allItemsGeneration) return@launch
             allItemsRequestInFlight = false
-            result.onSuccess { page ->
-                uiState.update { state ->
-                    if (state.allState.sortBy != currentState.sortBy ||
-                        state.allState.sortOrder != currentState.sortOrder ||
-                        state.allState.selectedGenre != currentState.selectedGenre ||
-                        state.allState.selectedStudio != currentState.selectedStudio ||
-                        state.allState.selectedPerformer != currentState.selectedPerformer ||
-                        state.allState.quality != currentState.quality ||
-                        state.allState.durationFilter != currentState.durationFilter
-                    ) return@update state
-                    val filtered = applyAllItemsFilters(
-                        page.items,
-                        state.allState.durationFilter,
-                        if (state.allState.hiddenOnly) emptySet() else state.allState.excludedTags,
-                        state.allState.unwatchedOnly
+            result.onSuccess { page -> applyRefreshedPage(page, currentState) }
+        }
+    }
+
+    private fun applyRefreshedPage(page: TvItemsPage, snapshot: AllItemsTabState) {
+        uiState.update { state ->
+            if (!state.allState.matchesRefreshSnapshot(snapshot)) {
+                state
+            } else {
+                val filtered = applyAllItemsFilters(
+                    page.items,
+                    state.allState.durationFilter,
+                    if (state.allState.hiddenOnly) emptySet() else state.allState.excludedTags,
+                    state.allState.unwatchedOnly
+                )
+                state.copy(
+                    allState = state.allState.copy(
+                        rawItems = page.items,
+                        items = filtered,
+                        totalCount = page.totalRecordCount,
+                        startIndex = 0,
+                        nextStartIndex = page.nextStartIndex,
+                        hasMore = page.nextStartIndex < page.totalRecordCount,
+                        isLoading = false,
+                        isLoadingMore = false,
+                        errorMessage = null
                     )
-                    state.copy(
-                        allState = state.allState.copy(
-                            rawItems = page.items,
-                            items = filtered,
-                            totalCount = page.totalRecordCount,
-                            startIndex = 0,
-                            nextStartIndex = page.nextStartIndex,
-                            hasMore = page.nextStartIndex < page.totalRecordCount,
-                            isLoading = false,
-                            isLoadingMore = false,
-                            errorMessage = null
-                        )
-                    )
-                }
+                )
             }
         }
     }
@@ -393,4 +388,18 @@ internal class AllItemsTabController(
             }
         }
     }
+}
+
+private fun allItemsFilterSet(state: AllItemsTabState): Set<ItemFilter> = buildSet {
+    if (state.hiddenOnly) add(ItemFilter.IS_HIDDEN)
+    if (state.favoritesOnly) add(ItemFilter.IS_FAVORITE)
+    if (state.unwatchedOnly) add(ItemFilter.IS_UNPLAYED)
+}
+
+private fun AllItemsTabState.matchesRefreshSnapshot(snapshot: AllItemsTabState): Boolean {
+    val sameSelection = sortBy == snapshot.sortBy && sortOrder == snapshot.sortOrder &&
+        selectedGenre == snapshot.selectedGenre && selectedStudio == snapshot.selectedStudio
+    val sameNarrowing = selectedPerformer == snapshot.selectedPerformer &&
+        quality == snapshot.quality && durationFilter == snapshot.durationFilter
+    return sameSelection && sameNarrowing
 }

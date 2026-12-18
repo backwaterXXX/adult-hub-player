@@ -394,7 +394,7 @@ class PlayerViewModel(
         _isPlaybackEnded.value = true
         reportingSessionId?.let { _reportingSessionId.value = it }
         finalizePlayback(finalPositionMs, isEnded = true)
-        stopOwnedSession(finalPositionMs)
+        _reportingSessionId.value?.let { playbackReporter.stopSession(finalPositionMs, it) }
         return true
     }
 
@@ -572,18 +572,7 @@ class PlayerViewModel(
     fun onExitPlayer(currentPositionMs: Long, reportingSessionId: Long? = null) {
         reportingSessionId?.let { _reportingSessionId.value = it }
         finalizePlayback(currentPositionMs, isEnded = false)
-        stopOwnedSession(currentPositionMs)
-    }
-
-    /**
-     * Stops the reporting session of this view model.
-     *
-     * Without a known session id no session is stopped. A cleared view model must
-     * not stop the session of the player that runs now.
-     */
-    private fun stopOwnedSession(positionMs: Long) {
-        val sessionId = _reportingSessionId.value ?: return
-        playbackReporter.stopSession(positionMs, sessionId)
+        _reportingSessionId.value?.let { playbackReporter.stopSession(currentPositionMs, it) }
     }
 
     /**
@@ -600,7 +589,7 @@ class PlayerViewModel(
         if (finalizingPlaybackId == playbackId || finalizedPlaybackId == playbackId) return
         finalizingPlaybackId = playbackId
         lastPlaybackPositionMs = positionMs
-        val sequence = nextProgressSequence()
+        val sequence = progressSequence.incrementAndGet()
         (persistenceScope ?: viewModelScope).launch {
             val stored = runCatching {
                 persistTelegramProgress(ready.item, positionMs, isEnded, sequence)
@@ -653,7 +642,7 @@ class PlayerViewModel(
         if (shouldPersist) {
             finalizingPlaybackId = playbackId
         }
-        val sequence = if (shouldPersist) nextProgressSequence() else 0L
+        val sequence = if (shouldPersist) progressSequence.incrementAndGet() else 0L
         // The view model scope is cancelled right after this callback, so the persistence work
         // runs in the application scope whenever one is available.
         val scope = persistenceScope
@@ -661,7 +650,7 @@ class PlayerViewModel(
             scope.launch {
                 // The session id of this view model is passed, so a cleared view model
                 // cannot stop a session that started after it.
-                stopOwnedSession(positionMs)
+                _reportingSessionId.value?.let { playbackReporter.stopSession(positionMs, it) }
                 if (ready != null && shouldPersist) {
                     val stored = runCatching {
                         persistTelegramProgress(ready.item, positionMs, isEnded = false, sequence = sequence)
@@ -674,7 +663,7 @@ class PlayerViewModel(
                 }
             }
         } else {
-            stopOwnedSession(positionMs)
+            _reportingSessionId.value?.let { playbackReporter.stopSession(positionMs, it) }
         }
     }
 
@@ -700,7 +689,7 @@ class PlayerViewModel(
 
     suspend fun checkpointTelegramProgress(positionMs: Long) {
         val ready = _uiState.value as? PlayerUiState.Ready ?: return
-        val sequence = nextProgressSequence()
+        val sequence = progressSequence.incrementAndGet()
         persistTelegramProgress(ready.item, positionMs, isEnded = false, sequence = sequence)
     }
 
@@ -710,7 +699,7 @@ class PlayerViewModel(
      */
     fun checkpointProgressOnPause(positionMs: Long) {
         val ready = _uiState.value as? PlayerUiState.Ready ?: return
-        val sequence = nextProgressSequence()
+        val sequence = progressSequence.incrementAndGet()
         val scope = persistenceScope ?: viewModelScope
         scope.launch {
             val stored = runCatching {
@@ -719,8 +708,6 @@ class PlayerViewModel(
             if (stored.isFailure) Log.w(PERF_TAG, "The pause progress write failed")
         }
     }
-
-    private fun nextProgressSequence(): Long = progressSequence.incrementAndGet()
 
     /**
      * Writes the progress of a playback.
@@ -734,7 +721,7 @@ class PlayerViewModel(
         isEnded: Boolean,
         sequence: Long? = null
     ) {
-        val writeSequence = sequence ?: nextProgressSequence()
+        val writeSequence = sequence ?: progressSequence.incrementAndGet()
         val accountKey = playbackOwner?.accountKey
         progressWriteMutex.withLock {
             // A slower older write must never overwrite a newer checkpoint.

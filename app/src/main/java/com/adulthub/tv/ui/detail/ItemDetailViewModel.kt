@@ -63,8 +63,8 @@ class ItemDetailViewModel(
     private var similarJob: Job? = null
 
     fun loadDetails(itemId: String, refresh: Boolean = false) {
-        if (!refresh && currentItemId == itemId && _uiState.value.item != null) return
         val sameItem = currentItemId == itemId && _uiState.value.item != null
+        if (!refresh && sameItem) return
         currentItemId = itemId
         loadJob?.cancel()
         similarJob?.cancel()
@@ -83,26 +83,8 @@ class ItemDetailViewModel(
             val loadedItem = itemResult.getOrNull()
             _uiState.update { state ->
                 itemResult.fold(
-                    onSuccess = { item ->
-                        state.copy(
-                            item = item,
-                            isFavorite = item.isFavorite,
-                            isLoading = false,
-                            errorMessage = null,
-                            artworkRevision = if (refresh) state.artworkRevision + 1L else state.artworkRevision
-                        )
-                    },
-                    onFailure = { error ->
-                        if (state.item != null) {
-                            // A failed background refresh keeps the already visible details.
-                            state.copy(isLoading = false, errorMessage = null)
-                        } else {
-                            state.copy(
-                                isLoading = false,
-                                errorMessage = error.userFacingMessage(context, R.string.library_error_movie_details)
-                            )
-                        }
-                    }
+                    onSuccess = { item -> loadedDetailState(state, item, refresh) },
+                    onFailure = { error -> failedDetailState(state, error) }
                 )
             }
             if (loadedItem != null && !loadedItem.isTelegram) {
@@ -110,6 +92,26 @@ class ItemDetailViewModel(
             }
         }
     }
+
+    private fun loadedDetailState(state: ItemDetailUiState, item: TvItem, refresh: Boolean): ItemDetailUiState =
+        state.copy(
+            item = item,
+            isFavorite = item.isFavorite,
+            isLoading = false,
+            errorMessage = null,
+            artworkRevision = if (refresh) state.artworkRevision + 1L else state.artworkRevision
+        )
+
+    private fun failedDetailState(state: ItemDetailUiState, error: Throwable): ItemDetailUiState =
+        if (state.item != null) {
+            // A failed background refresh keeps the already visible details.
+            state.copy(isLoading = false, errorMessage = null)
+        } else {
+            state.copy(
+                isLoading = false,
+                errorMessage = error.userFacingMessage(context, R.string.library_error_movie_details)
+            )
+        }
 
     private fun loadSimilar(itemId: String, owner: com.adulthub.tv.data.api.SessionIdentity?) {
         similarJob?.cancel()

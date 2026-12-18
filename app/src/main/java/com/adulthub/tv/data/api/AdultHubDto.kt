@@ -26,12 +26,15 @@ fun VersionDiscoveryDto.intCapability(name: String): Int? =
 
 /** The server advertises metrics_version=2 explicitly; no guessing from a version string. */
 fun playbackQualityMetricsVersionOf(version: VersionDiscoveryDto?): Int {
-    if (version == null) return 1
-    val explicit = version.intCapability("playback_quality_metrics_version")
-    if (explicit != null) return if (explicit >= 2) 2 else 1
+    val explicit = version?.intCapability("playback_quality_metrics_version")
     // Accept the boolean aliases used by synthetic fixtures/mocks as well.
     val aliases = listOf("playback_quality_v2", "playback_quality_metrics_v2", "quality_metrics_v2")
-    return if (aliases.any { version.booleanCapability(it) == true }) 2 else 1
+    return when {
+        version == null -> 1
+        explicit != null -> if (explicit >= 2) 2 else 1
+        aliases.any { version.booleanCapability(it) == true } -> 2
+        else -> 1
+    }
 }
 
 @Serializable

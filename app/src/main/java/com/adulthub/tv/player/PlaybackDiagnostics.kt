@@ -446,11 +446,11 @@ internal fun calculateBufferHealthMs(
     bufferedPositionMs: Long,
     playbackState: Int,
     timeUnset: Long = C.TIME_UNSET
-): Long? {
-    if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) return null
-    if (currentPositionMs == timeUnset || bufferedPositionMs == timeUnset) return null
-    if (currentPositionMs < 0L || bufferedPositionMs < 0L) return null
-    return (bufferedPositionMs - currentPositionMs).coerceAtLeast(0L)
+): Long? = when {
+    playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED -> null
+    currentPositionMs == timeUnset || bufferedPositionMs == timeUnset -> null
+    currentPositionMs < 0L || bufferedPositionMs < 0L -> null
+    else -> (bufferedPositionMs - currentPositionMs).coerceAtLeast(0L)
 }
 
 internal fun formatPlaybackErrorMessage(context: Context, error: PlaybackException): String {

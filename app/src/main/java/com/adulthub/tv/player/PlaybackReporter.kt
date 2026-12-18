@@ -145,25 +145,27 @@ class PlaybackReporter(
 
     @Synchronized
     fun reportProgressNow(positionMs: Long, isPaused: Boolean, sessionId: Long? = null) {
-        val session = currentSession?.takeIf { (sessionId == null || it.sessionId == sessionId) && it.hasStarted } ?: return
-        val key = positionMs.coerceAtLeast(0L) to isPaused
-        synchronized(pendingProgressLock) {
-            // Pause and the periodic tick often describe the same position;
-            // send it once, not once per caller/lifecycle event.
-            if (session.lastProgressReport == key) return
-            session.lastProgressReport = key
-            pendingProgress = ReportCommand.Progress(session, positionMs, isPaused)
-            if (isPaused) {
-                // A pause/background checkpoint is written now, not after coalescing.
-                pendingProgressJob?.cancel()
-                pendingProgressJob = null
-                flushPendingProgress()
-                return
-            }
-            if (pendingProgressJob?.isActive == true) return
-            pendingProgressJob = coroutineScope.launch {
-                delay(PROGRESS_COALESCE_MS)
-                flushPendingProgress()
+        val session = currentSession?.takeIf { (sessionId == null || it.sessionId == sessionId) && it.hasStarted }
+        if (session != null) {
+            val key = positionMs.coerceAtLeast(0L) to isPaused
+            synchronized(pendingProgressLock) {
+                // Pause and the periodic tick often describe the same position;
+                // send it once, not once per caller/lifecycle event.
+                if (session.lastProgressReport != key) {
+                    session.lastProgressReport = key
+                    pendingProgress = ReportCommand.Progress(session, positionMs, isPaused)
+                    if (isPaused) {
+                        // A pause/background checkpoint is written now, not after coalescing.
+                        pendingProgressJob?.cancel()
+                        pendingProgressJob = null
+                        flushPendingProgress()
+                    } else if (pendingProgressJob?.isActive != true) {
+                        pendingProgressJob = coroutineScope.launch {
+                            delay(PROGRESS_COALESCE_MS)
+                            flushPendingProgress()
+                        }
+                    }
+                }
             }
         }
     }
