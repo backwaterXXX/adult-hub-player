@@ -315,6 +315,11 @@ class PlayerSessionLifecycleTest {
         advanceTimeBy(1_000L)
         runCurrent()
         assertEquals(listOf(20_000L, 30_000L), store.recorded)
+
+        // The reporter uses a standalone scope in this test; stop its periodic loop
+        // so the test scheduler can become idle.
+        reporter.cancelForAccountChange()
+        runCurrent()
     }
 }
 

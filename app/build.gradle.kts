@@ -225,9 +225,3 @@ ktlint {
         reporter(ReporterType.SARIF)
     }
 }
-
-tasks.withType<Test>().configureEach {
-    testLogging {
-        events("started")
-    }
-}
