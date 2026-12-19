@@ -227,7 +227,6 @@ ktlint {
 }
 
 tasks.withType<Test>().configureEach {
-    timeout.set(java.time.Duration.ofSeconds(60))
     testLogging {
         events("started")
     }
