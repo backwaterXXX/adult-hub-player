@@ -93,8 +93,10 @@ internal fun safeEndpointTemplate(method: String, path: String): String {
     return "$method $template"
 }
 
-private fun videoEndpointTemplate(path: String): String {
-    return if (path.endsWith("/similar")) "/api/v1/catalog/videos/{id}/similar" else "/api/v1/catalog/videos/{id}"
+private fun videoEndpointTemplate(path: String): String = if (path.endsWith("/similar")) {
+    "/api/v1/catalog/videos/{id}/similar"
+} else {
+    "/api/v1/catalog/videos/{id}"
 }
 
 private val FIXED_ENDPOINTS = setOf(
