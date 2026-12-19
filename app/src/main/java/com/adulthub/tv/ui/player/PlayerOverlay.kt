@@ -1,6 +1,5 @@
 package com.adulthub.tv.ui.player
 
-import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,8 +31,6 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,11 +53,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.tv.material3.Text
 import com.adulthub.tv.R
 import com.adulthub.tv.data.resolver.ORIGINAL_VARIANT_ID
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-
-private const val SEEK_REPEAT_WINDOW_MS = 1_000L
-private const val MAX_SEEK_STEP_SECONDS = 60
 
 @Composable
 fun PlayerOverlay(
@@ -74,7 +67,7 @@ fun PlayerOverlay(
     playPauseFocusRequester: FocusRequester,
     onResetOsdTimer: () -> Unit,
     onPlayPauseClick: () -> Unit,
-    onSeekRelative: (deltaMs: Long) -> Unit,
+    onSeekRelative: (direction: Int) -> Unit,
     onSeekTo: (positionMs: Long) -> Unit,
     onRandomClick: () -> Unit,
     onInfoClick: () -> Unit,
@@ -82,7 +75,8 @@ fun PlayerOverlay(
     modifier: Modifier = Modifier,
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
-    seekStepSec: Int = 15,
+    nextSeekStepSeconds: Int = 15,
+    seekPreviewPositionMs: Long? = null,
     playbackSpeed: Float = 1.0f,
     onPlaybackSpeedChange: (Float) -> Unit = {},
     isMuted: Boolean = false,
@@ -99,11 +93,9 @@ fun PlayerOverlay(
     // position updates only recompose the overlay instead of the whole player screen.
     val currentPositionMs by positionFlow.collectAsStateWithLifecycle()
     val duration = durationMs.coerceAtLeast(0L)
-    val position = currentPositionMs.coerceIn(0L, if (duration > 0L) duration else Long.MAX_VALUE)
+    val displayedPositionMs = displayedSeekPosition(seekPreviewPositionMs, currentPositionMs)
+    val position = displayedPositionMs.coerceIn(0L, if (duration > 0L) duration else Long.MAX_VALUE)
     val progress = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
-    var nextSeekStepSeconds by remember(seekStepSec) { mutableIntStateOf(seekStepSec) }
-    var lastSeekDirection by remember { mutableIntStateOf(0) }
-    var lastSeekAtMs by remember { mutableLongStateOf(0L) }
     var isMoreMenuVisible by remember { mutableStateOf(false) }
     var isQualityPickerVisible by remember { mutableStateOf(false) }
     val qualityPickerFocusRequester = remember { FocusRequester() }
@@ -122,25 +114,8 @@ fun PlayerOverlay(
     }
 
     val seekWithAcceleration: (Int) -> Unit = { direction ->
-        val now = SystemClock.elapsedRealtime()
-        val isQuickRepeat = direction == lastSeekDirection && now - lastSeekAtMs <= SEEK_REPEAT_WINDOW_MS
-        val stepSeconds = if (isQuickRepeat) nextSeekStepSeconds else seekStepSec
-        onSeekRelative(direction * stepSeconds * 1_000L)
-        nextSeekStepSeconds = (stepSeconds + seekStepSec).coerceAtMost(MAX_SEEK_STEP_SECONDS)
-        lastSeekDirection = direction
-        lastSeekAtMs = now
+        onSeekRelative(direction)
         onResetOsdTimer()
-    }
-
-    LaunchedEffect(lastSeekAtMs, seekStepSec) {
-        if (lastSeekAtMs > 0L) {
-            val seekAt = lastSeekAtMs
-            delay(SEEK_REPEAT_WINDOW_MS)
-            if (lastSeekAtMs == seekAt) {
-                nextSeekStepSeconds = seekStepSec
-                lastSeekDirection = 0
-            }
-        }
     }
 
     Box(

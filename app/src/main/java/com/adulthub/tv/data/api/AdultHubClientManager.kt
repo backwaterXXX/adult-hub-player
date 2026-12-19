@@ -355,6 +355,7 @@ class AdultHubClientManager(
             }
             response
         }
+        .addInterceptor(ApiJsonDiagnosticInterceptor())
         .build()
 
     private val apiCache = LinkedHashMap<String, AdultHubApi>(MAX_CACHED_APIS, 0.75f, true)
@@ -401,7 +402,9 @@ class AdultHubClientManager(
         val api = Retrofit.Builder()
             .baseUrl(normalizedUrl)
             .client(clientToUse)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .addConverterFactory(
+                JsonDiagnosticConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            )
             .build()
             .create(AdultHubApi::class.java)
 

@@ -1,6 +1,7 @@
 package com.adulthub.tv.ui.player
 
 import android.app.Activity
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -87,6 +88,7 @@ fun PlayerScreen(
     val handoffClient: AdultHubClientManager = koinInject()
     val handoff = remember(itemId) { handoffClient.incomingPlayback?.takeIf { it.videoId == itemId } }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val readyState = uiState as? PlayerUiState.Ready
     val isPlaybackEnded by viewModel.isPlaybackEnded.collectAsStateWithLifecycle()
     val isLoadingRandom by viewModel.isLoadingRandom.collectAsStateWithLifecycle()
 
@@ -137,6 +139,67 @@ fun PlayerScreen(
     val playPauseFocusRequester = remember { FocusRequester() }
     val rootFocusRequester = remember { FocusRequester() }
 
+    val seekCoordinatorKey = Triple(readyState?.playbackRequestId, reportingSessionId, seekStepSec)
+    val seekCoordinator = remember(playerManager, itemId, seekCoordinatorKey) {
+        val sessionId = reportingSessionId
+        PlayerSeekCoordinator(
+            scope = coroutineScope,
+            onSeekTo = { targetMs ->
+                playerManager.seekTo(targetMs)
+                viewModel.playbackReporter.reportProgressNow(
+                    playerManager.currentPositionMs.value,
+                    !playerManager.isPlaying.value,
+                    sessionId
+                )
+            },
+            nowMs = { SystemClock.elapsedRealtime() }
+        )
+    }
+    val seekPreviewPositionMs by seekCoordinator.previewPositionMs.collectAsStateWithLifecycle()
+    val nextAcceleratedSeekStepSeconds by seekCoordinator.nextAcceleratedStepSeconds.collectAsStateWithLifecycle()
+    val nextSeekStepSeconds = nextAcceleratedSeekStepSeconds ?: seekStepSec
+    val cancelPendingSeek: () -> Unit = remember(seekCoordinator) { { seekCoordinator.cancelPending() } }
+    val playerPositionCallback: (Long) -> Unit = remember(seekCoordinator) {
+        { positionMs -> seekCoordinator.onPlayerPosition(positionMs) }
+    }
+    DisposableEffect(playerManager, seekCoordinator) {
+        playerManager.onPlayerPositionChanged = playerPositionCallback
+        playerManager.onPlaybackReplaced = cancelPendingSeek
+        onDispose {
+            seekCoordinator.cancelPending()
+            if (playerManager.onPlayerPositionChanged === playerPositionCallback) {
+                playerManager.onPlayerPositionChanged = null
+            }
+            if (playerManager.onPlaybackReplaced === cancelPendingSeek) {
+                playerManager.onPlaybackReplaced = null
+            }
+        }
+    }
+
+    val onTvSeekRelative: (Int) -> Unit = { direction ->
+        val deltaMs = seekCoordinator.seekRelative(
+            direction = direction,
+            stepMs = seekStepSec * 1_000L,
+            accelerate = true,
+            durationMs = playerManager.durationMs.value,
+            playerPositionMs = playerManager.currentPositionMs.value
+        )
+        if (deltaMs != 0L) seekFeedback = seekFeedbackLabel(deltaMs)
+    }
+    val onRootSeekBy: (Long) -> Unit = { deltaMs ->
+        val appliedDeltaMs = seekCoordinator.seekRelative(
+            direction = if (deltaMs > 0L) 1 else -1,
+            stepMs = abs(deltaMs),
+            accelerate = false,
+            durationMs = playerManager.durationMs.value,
+            playerPositionMs = playerManager.currentPositionMs.value
+        )
+        if (appliedDeltaMs != 0L) seekFeedback = seekFeedbackLabel(appliedDeltaMs)
+    }
+    val onTvSeekToAbsolute: (Long) -> Unit = { positionMs ->
+        seekCoordinator.seekToAbsolute(positionMs, playerManager.durationMs.value)
+    }
+
     LaunchedEffect(qualityMessage) {
         if (qualityMessage != null) {
             delay(4_000L)
@@ -146,6 +209,7 @@ fun PlayerScreen(
 
     val requestQualityChange: (String) -> Unit = { variantId ->
         if (viewModel.beginQualitySwitch(variantId)) {
+            cancelPendingSeek()
             coroutineScope.launch {
                 // The new address is prepared while the current source keeps playing. The view
                 // model ignores a switch whose playback request was superseded, so a late result
@@ -174,6 +238,7 @@ fun PlayerScreen(
     // screen the user returned to. The player itself is released when the composable
     // finally leaves composition.
     val exitPlayer: (Long) -> Unit = { positionMs ->
+        cancelPendingSeek()
         playerManager.pause()
         (uiState as? PlayerUiState.Ready)?.let { ready ->
             viewModel.reportPlaybackQuality(
@@ -190,7 +255,8 @@ fun PlayerScreen(
         lifecycleOwner = lifecycleOwner,
         playerManager = playerManager,
         viewModel = viewModel,
-        getReportingSessionId = { currentReportingSessionId }
+        getReportingSessionId = { currentReportingSessionId },
+        onCancelPendingSeek = cancelPendingSeek
     )
 
     // Initial load
@@ -217,7 +283,6 @@ fun PlayerScreen(
         }
     }
 
-    val readyState = uiState as? PlayerUiState.Ready
     val latestReadyForReport by rememberUpdatedState(readyState)
     DisposableEffect(playerManager) {
         onDispose {
@@ -253,7 +318,8 @@ fun PlayerScreen(
         onShowOsd = {
             isOsdVisible = true
             osdTimerTrigger = System.currentTimeMillis()
-        }
+        },
+        onCancelPendingSeek = cancelPendingSeek
     )
 
     LaunchedEffect(phashVideoId, phashStatus?.message) {
@@ -323,15 +389,7 @@ fun PlayerScreen(
                         isOsdVisible = true
                         osdTimerTrigger = System.currentTimeMillis()
                     },
-                    onSeekBy = { delta ->
-                        playerManager.seekBy(delta)
-                        seekFeedback = seekFeedbackLabel(delta)
-                        viewModel.playbackReporter.reportProgressNow(
-                            playerManager.currentPositionMs.value,
-                            !playerManager.isPlaying.value,
-                            reportingSessionId
-                        )
-                    }
+                    onSeekBy = onRootSeekBy
                 )
             }
     ) {
@@ -359,8 +417,10 @@ fun PlayerScreen(
                     onRetry = {
                         if (!isLoadingRandom) {
                             if (isPlaybackEnded) {
+                                cancelPendingSeek()
                                 viewModel.playRandomMovie(currentPositionMs = 0L, reportingSessionId = reportingSessionId)
                             } else {
+                                cancelPendingSeek()
                                 viewModel.loadItem(itemId, resume)
                             }
                         }
@@ -384,6 +444,8 @@ fun PlayerScreen(
                     isOsdVisible = isOsdVisible,
                     seekFeedback = seekFeedback,
                     seekStepSec = seekStepSec,
+                    nextSeekStepSeconds = nextSeekStepSeconds,
+                    seekPreviewPositionMs = seekPreviewPositionMs,
                     playbackSpeed = playbackSpeed,
                     resizeMode = resizeMode,
                     qualityState = qualityState,
@@ -402,6 +464,9 @@ fun PlayerScreen(
                     },
                     onResetOsdTimer = { osdTimerTrigger = System.currentTimeMillis() },
                     onSeekFeedback = { seekFeedback = it },
+                    onSeekRelativeTv = onTvSeekRelative,
+                    onSeekToAbsolute = onTvSeekToAbsolute,
+                    onCancelPendingSeek = cancelPendingSeek,
                     onPlaybackSpeedChange = { playbackSpeed = it },
                     onResizeModeChange = { resizeMode = it },
                     onToggleInfoDialog = { showInfoDialog = !showInfoDialog },
@@ -409,6 +474,7 @@ fun PlayerScreen(
                     onRetryRuntimeError = { ready ->
                         // The address of an expired stream cannot be reused, so the
                         // playback data is resolved again before the retry.
+                        cancelPendingSeek()
                         coroutineScope.launch {
                             val freshUrl = viewModel.resolveFreshStreamUrl(ready.item.id)
                             if (freshUrl != null) {
