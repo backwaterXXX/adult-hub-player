@@ -145,6 +145,25 @@ internal fun PlayerPlaybackEffects(
         }
     }
 
+    PlayerPlaybackSessionEffects(
+        playerManager = playerManager,
+        viewModel = viewModel,
+        phashCoordinator = phashCoordinator,
+        readyState = readyState,
+        onResetPlaybackUi = onResetPlaybackUi,
+        onShowOsd = onShowOsd
+    )
+}
+
+@Composable
+private fun PlayerPlaybackSessionEffects(
+    playerManager: PlayerManager,
+    viewModel: PlayerViewModel,
+    phashCoordinator: PhashCoordinator,
+    readyState: PlayerUiState.Ready?,
+    onResetPlaybackUi: () -> Unit,
+    onShowOsd: () -> Unit
+) {
     // Recompose the UI for metadata/favorite changes without restarting this playback request.
     LaunchedEffect(readyState?.playbackRequestId, playerManager) {
         val state = readyState ?: return@LaunchedEffect
