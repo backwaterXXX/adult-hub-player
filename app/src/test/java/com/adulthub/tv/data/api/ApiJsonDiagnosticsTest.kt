@@ -28,9 +28,17 @@ class ApiJsonDiagnosticsTest {
         assertTrue(safeEndpointTemplate("GET", "/api/v1/version") == "GET /api/v1/version")
         assertTrue(
             safeEndpointTemplate("GET", "/api/v1/catalog/videos/telegram:-1001:2:20/similar") ==
+                "GET /api/v1/catalog/videos/{id}/similar"
+        )
+        assertTrue(
+            safeEndpointTemplate("GET", "/api/v1/catalog/videos/telegram:-1001:2:20") ==
                 "GET /api/v1/catalog/videos/{id}"
         )
-        assertTrue(safeEndpointTemplate("GET", "/api/v1/user/watch/private-id") == "GET /api/v1/user/{id}")
+        assertTrue(safeEndpointTemplate("GET", "/api/v1/user/watch/private-id") == "GET /api/v1/user/watch/{id}")
+        assertTrue(
+            safeEndpointTemplate("POST", "/api/v1/playback/prewarm/private-id") ==
+                "POST /api/v1/playback/prewarm/{id}"
+        )
         assertTrue(safeEndpointTemplate("GET", "/some/private/path?token=secret") == "GET /api/v1/{other}")
     }
 
@@ -42,8 +50,9 @@ class ApiJsonDiagnosticsTest {
             contentType = "application/json"
         )
         val error = SerializationException(
-            "Unexpected JSON token at offset 280: token=super-secret https://private.example " +
-                "at path: \$.capabilities.playback_quality_metrics_version body=raw-secret"
+            "Unexpected JSON token at offset 280: Expected valid boolean literal prefix, but had '2' " +
+                "at path: \$.capabilities['playback_quality_metrics_version']\n" +
+                "JSON input: .....token=super-secret https://private.example body=raw-secret....."
         )
         val message = formatJsonDecodeFailure(metadata, LegacyVersionDto::class.java, error)
         assertTrue(message.contains("stage=GET /api/v1/version"))
@@ -51,14 +60,15 @@ class ApiJsonDiagnosticsTest {
         assertTrue(message.contains("contentType=application/json"))
         assertTrue(message.contains("expected=LegacyVersionDto"))
         assertTrue(message.contains("offset=280"))
-        assertTrue(message.contains("fieldPath=\$.capabilities.playback_quality_metrics_version"))
+        assertTrue(message.contains("fieldPath=\$.capabilities['playback_quality_metrics_version']"))
         assertFalse(message.contains("super-secret"))
         assertFalse(message.contains("private.example"))
         assertFalse(message.contains("raw-secret"))
+        assertFalse(message.contains("JSON input"))
     }
 
     @Test
-    fun `converter failure on real 0_8_7 bytes reports safe diagnostics and preserves cause`() {
+    fun `converter failure on real 0_8_7 bytes reports safe diagnostics without raw cause`() {
         val json = Json {
             ignoreUnknownKeys = true
             isLenient = true
@@ -88,9 +98,11 @@ class ApiJsonDiagnosticsTest {
         assertTrue(message.contains("contentType=application/json"))
         assertTrue(message.contains("expected=LegacyVersionDto"))
         assertTrue(message.contains("offset=279") || message.contains("offset=280"))
-        assertTrue(failure?.cause is SerializationException)
+        assertTrue(message.contains("fieldPath=\$.capabilities['playback_quality_metrics_version']"))
+        assertTrue(failure?.cause == null)
         assertFalse(message.contains("desktop_api"))
         assertFalse(message.contains("video_phash"))
+        assertFalse(message.contains("JSON input"))
     }
 
     @Test
