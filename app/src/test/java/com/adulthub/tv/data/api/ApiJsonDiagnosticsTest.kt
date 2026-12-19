@@ -1,0 +1,121 @@
+package com.adulthub.tv.data.api
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
+
+class ApiJsonDiagnosticsTest {
+
+    @Serializable
+    private data class LegacyVersionDto(
+        @SerialName("capabilities") val capabilities: Map<String, Boolean> = emptyMap()
+    )
+
+    private val productionResponse =
+        """{"api_version":"1.0.0","supported_versions":["1.0.0"],"server_version":"0.8.7","status":"ok","capabilities":{"desktop_api":true,"tv_pairing":true,"direct_play":true,"user_state":true,"similar_videos":true,"transcoding":false,"video_phash":true,"playback_quality_metrics_version":2},"endpoints":{"auth":"/api/v1/auth","catalog":"/api/v1/catalog","channels":"/api/v1/catalog/channels","playback":"/api/v1/playback","user":"/api/v1/user","artwork":"/api/v1/artwork","video_phash":"/api/v1/video-phash"}}"""
+
+    @Test
+    fun `safe endpoint templates do not expose dynamic ids or arbitrary paths`() {
+        assertTrue(safeEndpointTemplate("GET", "/api/v1/version") == "GET /api/v1/version")
+        assertTrue(
+            safeEndpointTemplate("GET", "/api/v1/catalog/videos/telegram:-1001:2:20/similar") ==
+                "GET /api/v1/catalog/videos/{id}"
+        )
+        assertTrue(safeEndpointTemplate("GET", "/api/v1/user/watch/private-id") == "GET /api/v1/user/{id}")
+        assertTrue(safeEndpointTemplate("GET", "/some/private/path?token=secret") == "GET /api/v1/{other}")
+    }
+
+    @Test
+    fun `diagnostic keeps stage status content type offset and field path without raw payload`() {
+        val metadata = JsonResponseMetadata(
+            stage = "GET /api/v1/version",
+            status = 200,
+            contentType = "application/json"
+        )
+        val error = SerializationException(
+            "Unexpected JSON token at offset 280: token=super-secret https://private.example " +
+                "at path: \$.capabilities.playback_quality_metrics_version body=raw-secret"
+        )
+        val message = formatJsonDecodeFailure(metadata, LegacyVersionDto::class.java, error)
+        assertTrue(message.contains("stage=GET /api/v1/version"))
+        assertTrue(message.contains("status=200"))
+        assertTrue(message.contains("contentType=application/json"))
+        assertTrue(message.contains("expected=LegacyVersionDto"))
+        assertTrue(message.contains("offset=280"))
+        assertTrue(message.contains("fieldPath=\$.capabilities.playback_quality_metrics_version"))
+        assertFalse(message.contains("super-secret"))
+        assertFalse(message.contains("private.example"))
+        assertFalse(message.contains("raw-secret"))
+    }
+
+    @Test
+    fun `converter failure on real 0_8_7 bytes reports safe diagnostics and preserves cause`() {
+        val json = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+            encodeDefaults = true
+        }
+        val delegate = json.asConverterFactory("application/json".toMediaType())
+        val retrofit = Retrofit.Builder().baseUrl("https://example.invalid/").build()
+        val converter = JsonDiagnosticConverterFactory(delegate)
+            .responseBodyConverter(LegacyVersionDto::class.java, emptyArray<Annotation>(), retrofit)
+        val metadata = JsonResponseMetadata(
+            stage = "GET /api/v1/version",
+            status = 200,
+            contentType = "application/json"
+        )
+        val body = DiagnosticResponseBody(productionResponse.toResponseBody("application/json".toMediaType()), metadata)
+        val failure = try {
+            converter?.convert(body)
+            null
+        } catch (error: SerializationException) {
+            error
+        }
+        assertTrue("legacy DTO must fail on the 0.8.7 response", failure != null)
+        val message = failure?.message.orEmpty()
+        assertTrue(message.contains("stage=GET /api/v1/version"))
+        assertTrue(message.contains("status=200"))
+        assertTrue(message.contains("contentType=application/json"))
+        assertTrue(message.contains("expected=LegacyVersionDto"))
+        assertTrue(message.contains("offset=279") || message.contains("offset=280"))
+        assertTrue(failure?.cause is SerializationException)
+        assertFalse(message.contains("desktop_api"))
+        assertFalse(message.contains("video_phash"))
+    }
+
+    @Test
+    fun `fixed production version DTO parses 0_8_7 response through diagnostic converter`() {
+        val json = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+            encodeDefaults = true
+        }
+        val delegate = json.asConverterFactory("application/json".toMediaType())
+        val retrofit = Retrofit.Builder().baseUrl("https://example.invalid/").build()
+        val converter = JsonDiagnosticConverterFactory(delegate)
+            .responseBodyConverter(VersionDiscoveryDto::class.java, emptyArray<Annotation>(), retrofit)
+        val metadata = JsonResponseMetadata(
+            stage = "GET /api/v1/version",
+            status = 200,
+            contentType = "application/json"
+        )
+        val body = DiagnosticResponseBody(productionResponse.toResponseBody("application/json".toMediaType()), metadata)
+
+        val result = converter?.convert(body) as VersionDiscoveryDto
+
+        assertEquals("0.8.7", result.serverVersion)
+        assertEquals(2, result.intCapability("playback_quality_metrics_version"))
+        assertEquals(2, playbackQualityMetricsVersionOf(result))
+    }
+}
