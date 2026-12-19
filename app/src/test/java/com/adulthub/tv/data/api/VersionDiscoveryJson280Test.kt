@@ -66,7 +66,7 @@ class VersionDiscoveryJson280Test {
     }
 
     @Test
-    fun `legacy DTO with Map<String Boolean> fails on production response`() {
+    fun `legacy DTO with Map of String to Boolean fails on production response`() {
         try {
             appJson.decodeFromString(LegacyVersionDiscoveryDto.serializer(), productionResponse)
             fail("Legacy Map<String, Boolean> DTO should NOT parse the integer capability value")
@@ -101,7 +101,7 @@ class VersionDiscoveryJson280Test {
     }
 
     @Test
-    fun `fixed DTO with Map<String JsonElement> parses full production response`() {
+    fun `fixed DTO with Map of String to JsonElement parses full production response`() {
         val result = appJson.decodeFromString(VersionDiscoveryDto.serializer(), productionResponse)
         assertEquals("1.0.0", result.apiVersion)
         assertEquals("0.8.7", result.serverVersion)
