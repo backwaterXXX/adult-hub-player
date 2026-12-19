@@ -4,10 +4,14 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.adulthub.tv.R
+import com.adulthub.tv.data.api.PlaybackQualityReportDto
+import com.adulthub.tv.data.api.PlaybackQualityReportV2Dto
 import com.adulthub.tv.data.model.PlaybackInfo
 import com.adulthub.tv.data.resolver.VideoVariant
 import com.adulthub.tv.data.resolver.formatBitrate
@@ -30,13 +34,16 @@ data class PlaybackTechnicalInfo(
     val audioChannels: String,
     val audioSampleRate: String,
     val container: String,
-    val bufferHealthMs: Long,
+    /** Real contiguous buffer ahead, or null when the player has no usable sample. */
+    val bufferHealthMs: Long?,
     val streamUrl: String,
     val fileSize: String,
     val retryCount: Int = 0,
     val resolverLatencyMs: Long? = null,
     val decoderMode: String = "Hardware (HW)",
     val droppedFrames: Int = 0,
+    val droppedFramesMeasured: Boolean = false,
+    val hasRenderedFirstFrame: Boolean = false,
     val firstFrameMs: Long? = null,
     val rebufferCount: Int = 0,
     val rebufferDurationMs: Long = 0L,
@@ -49,12 +56,16 @@ data class PlaybackTechnicalInfo(
     val downloadRate: String = "Unknown"
 )
 
-internal class PlaybackMetricsTracker {
+internal class PlaybackMetricsTracker(
+    private val nowMs: () -> Long = { SystemClock.elapsedRealtime() }
+) {
     var preparingStartedAt: Long? = null
     var readyLoggedForCurrentMedia = false
     var videoDecoderName: String? = null
     var audioDecoderName: String? = null
     var totalDroppedFrames = 0
+    var droppedFramesMeasured = false
+        private set
     var firstFrameMs: Long? = null
     var hasRenderedFirstFrame = false
     private var bufferingStartedAtMs: Long? = null
@@ -93,6 +104,7 @@ internal class PlaybackMetricsTracker {
         // restart the counters as well, otherwise several attempts are reported as one session
         // and the buffering of a retry is counted as a rebuffer of the previous attempt.
         totalDroppedFrames = 0
+        droppedFramesMeasured = false
         firstFrameMs = null
         hasRenderedFirstFrame = false
         bufferingStartedAtMs = null
@@ -110,21 +122,30 @@ internal class PlaybackMetricsTracker {
         downloadRateSampleBytes = 0L
         downloadRateSampleAtMs = 0L
         lastDownloadRateBps = null
-        preparingStartedAt = SystemClock.elapsedRealtime()
+        preparingStartedAt = nowMs()
         readyLoggedForCurrentMedia = false
     }
 
     fun onBuffering() {
-        val now = SystemClock.elapsedRealtime()
+        val now = nowMs()
+        val seekAt = pendingSeekAtMs
+        if (seekAt != null) {
+            // Buffering right after a seek belongs to the seek measurement, not
+            // to the real rebuffer counter.
+            if (seekBufferingStartedAtMs == null) seekBufferingStartedAtMs = now
+            pendingSeekAtMs = null
+            return
+        }
         if (hasRenderedFirstFrame && bufferingStartedAtMs == null) {
             bufferingStartedAtMs = now
             rebufferCount++
         }
-        val seekAt = pendingSeekAtMs
-        if (seekAt != null) {
-            seekBufferingStartedAtMs = now
-            pendingSeekAtMs = null
-        }
+    }
+
+    fun onDroppedFrames(droppedFrames: Int) {
+        if (droppedFrames < 0) return
+        totalDroppedFrames += droppedFrames
+        droppedFramesMeasured = true
     }
 
     fun finishSeekWithoutBuffering() {
@@ -137,7 +158,7 @@ internal class PlaybackMetricsTracker {
 
     fun onSeekDiscontinuity() {
         if (hasRenderedFirstFrame) {
-            pendingSeekAtMs = SystemClock.elapsedRealtime()
+            pendingSeekAtMs = nowMs()
             // A pending measurement from an earlier seek that never correlated
             // with buffering was an instant resume as well.
             if (pendingSeekResumeAtMs != null) countInstantSeekResume()
@@ -152,7 +173,7 @@ internal class PlaybackMetricsTracker {
     }
 
     fun onRenderedFirstFrame() {
-        val now = SystemClock.elapsedRealtime()
+        val now = nowMs()
         preparingStartedAt?.let { startedAt ->
             if (firstFrameMs == null) firstFrameMs = now - startedAt
             Log.i(DIAG_TAG, "first_frame_ms=$firstFrameMs")
@@ -165,13 +186,13 @@ internal class PlaybackMetricsTracker {
         if (!readyLoggedForCurrentMedia) {
             readyLoggedForCurrentMedia = true
             preparingStartedAt?.let { startedAt ->
-                Log.i(DIAG_TAG, "media_ready_ms=${SystemClock.elapsedRealtime() - startedAt}")
+                Log.i(DIAG_TAG, "media_ready_ms=${nowMs() - startedAt}")
             }
         }
     }
 
     fun finishBufferingMeasurement() {
-        val now = SystemClock.elapsedRealtime()
+        val now = nowMs()
         bufferingStartedAtMs?.let { startedAt ->
             val durationMs = (now - startedAt).coerceAtLeast(0L)
             totalRebufferDurationMs += durationMs
@@ -208,7 +229,7 @@ internal class PlaybackMetricsTracker {
      * value instead of claiming a speed that was not measured.
      */
     private fun sampleDownloadRateBps(): Long? {
-        val now = SystemClock.elapsedRealtime()
+        val now = nowMs()
         val bytes = totalBytesTransferred.get()
         if (downloadRateSampleAtMs == 0L) {
             downloadRateSampleAtMs = now
@@ -225,6 +246,20 @@ internal class PlaybackMetricsTracker {
         }
         return lastDownloadRateBps
     }
+
+    fun snapshot(): PlaybackMetricsSnapshot = PlaybackMetricsSnapshot(
+        hasRenderedFirstFrame = hasRenderedFirstFrame,
+        firstFrameMs = firstFrameMs,
+        rebufferCount = rebufferCount,
+        rebufferDurationMs = totalRebufferDurationMs +
+            (bufferingStartedAtMs?.let { (nowMs() - it).coerceAtLeast(0L) } ?: 0L),
+        seekResumeCount = seekResumeCount,
+        seekResumeAvgMs = avgSeekResumeMs(),
+        seekInstantCount = seekInstantCount,
+        lastSeekBufferDurationMs = lastSeekBufferDurationMs,
+        droppedFrames = totalDroppedFrames,
+        droppedFramesMeasured = droppedFramesMeasured
+    )
 
     @OptIn(UnstableApi::class)
     fun buildTechnicalInfo(
@@ -293,7 +328,11 @@ internal class PlaybackMetricsTracker {
         val container = listOfNotNull(playbackInfo.container, streamContentType, path.substringAfterLast('.', ""))
             .firstNotNullOfOrNull(::containerLabel) ?: "Unknown"
 
-        val bufferHealth = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+        val bufferHealth = calculateBufferHealthMs(
+            currentPositionMs = exoPlayer.currentPosition,
+            bufferedPositionMs = exoPlayer.bufferedPosition,
+            playbackState = exoPlayer.playbackState
+        )
 
         return PlaybackTechnicalInfo(
             playMethod = playMethodLabel,
@@ -314,10 +353,12 @@ internal class PlaybackMetricsTracker {
             resolverLatencyMs = resolverLatencyMs,
             decoderMode = decoderLabel,
             droppedFrames = totalDroppedFrames,
+            droppedFramesMeasured = droppedFramesMeasured,
+            hasRenderedFirstFrame = hasRenderedFirstFrame,
             firstFrameMs = firstFrameMs,
             rebufferCount = rebufferCount,
             rebufferDurationMs = totalRebufferDurationMs +
-                (bufferingStartedAtMs?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) } ?: 0L),
+                (bufferingStartedAtMs?.let { (nowMs() - it).coerceAtLeast(0L) } ?: 0L),
             lastSeekBufferDurationMs = lastSeekBufferDurationMs,
             seekResumeMs = lastSeekResumeMs,
             seekResumeAvgMs = avgSeekResumeMs(),
@@ -327,6 +368,88 @@ internal class PlaybackMetricsTracker {
             downloadRate = formatBitrate(sampleDownloadRateBps()) ?: "Unknown"
         )
     }
+}
+
+internal data class PlaybackMetricsSnapshot(
+    val hasRenderedFirstFrame: Boolean,
+    val firstFrameMs: Long?,
+    val rebufferCount: Int,
+    val rebufferDurationMs: Long,
+    val seekResumeCount: Int,
+    val seekResumeAvgMs: Long?,
+    val seekInstantCount: Int,
+    val lastSeekBufferDurationMs: Long?,
+    val droppedFrames: Int,
+    val droppedFramesMeasured: Boolean
+)
+
+/**
+ * The actual contiguous buffer ahead of the playhead. Unknown positions stay
+ * null instead of being replaced by an invented zero or a smoothed value.
+ */
+internal fun buildPlaybackQualityV1(
+    sessionId: String,
+    metrics: PlaybackTechnicalInfo
+): PlaybackQualityReportDto = PlaybackQualityReportDto(
+    sessionId = sessionId,
+    started = metrics.firstFrameMs != null || metrics.hasRenderedFirstFrame,
+    firstFrameMs = metrics.firstFrameMs?.coerceIn(0L, 3_600_000L)?.toInt(),
+    rebufferCount = metrics.rebufferCount.coerceAtLeast(0),
+    rebufferDurationMs = metrics.rebufferDurationMs.coerceIn(0L, 43_200_000L),
+    seekResumeCount = metrics.seekResumeCount.coerceAtLeast(0),
+    seekResumeAvgMs = metrics.seekResumeAvgMs?.coerceIn(0L, 3_600_000L)?.toInt(),
+    seekInstantCount = metrics.seekInstantCount.coerceAtLeast(0),
+    droppedFrames = metrics.droppedFrames.coerceAtLeast(0),
+    retryCount = metrics.retryCount.coerceIn(0, 1_000)
+)
+
+/**
+ * The 0.8.6 backend rejects a v2 report whose non-nullable counters were not
+ * measured. Use v2 only when playback started and the renderer delivered a
+ * dropped-frames sample; otherwise keep the historical v1 payload.
+ */
+internal fun PlaybackTechnicalInfo.isPlaybackQualityV2Complete(): Boolean = (firstFrameMs != null || hasRenderedFirstFrame) && droppedFramesMeasured
+
+/**
+ * Metrics that the player did not observe stay null and are omitted from JSON,
+ * never replaced by zero. Call only when [isPlaybackQualityV2Complete] is true;
+ * the remaining nullable latency fields may still be absent.
+ */
+internal fun buildPlaybackQualityV2(
+    sessionId: String,
+    metrics: PlaybackTechnicalInfo
+): PlaybackQualityReportV2Dto {
+    val started = metrics.firstFrameMs != null || metrics.hasRenderedFirstFrame
+    val seekCount = metrics.seekResumeCount.coerceAtLeast(0)
+    return PlaybackQualityReportV2Dto(
+        sessionId = sessionId,
+        started = started,
+        metricsVersion = 2,
+        firstFrameMs = metrics.firstFrameMs?.coerceIn(0L, 3_600_000L)?.toInt(),
+        rebufferCount = if (started) metrics.rebufferCount.coerceAtLeast(0) else null,
+        rebufferDurationMs = if (started) metrics.rebufferDurationMs.coerceIn(0L, 43_200_000L) else null,
+        seekResumeCount = if (started) seekCount else null,
+        seekResumeAvgMs = if (started && seekCount > 0) {
+            metrics.seekResumeAvgMs?.coerceIn(0L, 3_600_000L)?.toInt()
+        } else {
+            null
+        },
+        seekInstantCount = if (started) metrics.seekInstantCount.coerceAtLeast(0) else null,
+        droppedFrames = if (metrics.droppedFramesMeasured) metrics.droppedFrames.coerceAtLeast(0) else null,
+        retryCount = metrics.retryCount.coerceIn(0, 1_000)
+    )
+}
+
+internal fun calculateBufferHealthMs(
+    currentPositionMs: Long,
+    bufferedPositionMs: Long,
+    playbackState: Int,
+    timeUnset: Long = C.TIME_UNSET
+): Long? = when {
+    playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED -> null
+    currentPositionMs == timeUnset || bufferedPositionMs == timeUnset -> null
+    currentPositionMs < 0L || bufferedPositionMs < 0L -> null
+    else -> (bufferedPositionMs - currentPositionMs).coerceAtLeast(0L)
 }
 
 internal fun formatPlaybackErrorMessage(context: Context, error: PlaybackException): String {

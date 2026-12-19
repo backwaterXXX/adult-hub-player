@@ -176,6 +176,38 @@ class ItemDetailViewModelTest {
     }
 
     @Test
+    fun `refresh updates details and artwork revision and keeps old item on failure`() = runTest(testDispatcher) {
+        val viewModel = ItemDetailViewModel(
+            libraryRepository = fakeLibraryRepository,
+            clientManager = clientManager,
+            context = context
+        )
+        viewModel.loadDetails("movie-1")
+        advanceUntilIdle()
+        val initialRevision = viewModel.uiState.value.artworkRevision
+
+        fakeLibraryRepository.itemDetailsResult = Result.success(
+            sampleItem.copy(title = "Corrected title", posterUrl = "/api/v1/artwork/video/movie-1/poster?w=1280")
+        )
+        viewModel.loadDetails("movie-1", refresh = true)
+        advanceUntilIdle()
+        val refreshed = viewModel.uiState.value
+        assertFalse(refreshed.isLoading)
+        assertEquals("Corrected title", refreshed.item?.title)
+        assertEquals(initialRevision + 1L, refreshed.artworkRevision)
+        assertTrue(viewModel.getBackdropImageUrl(refreshed.item!!).contains("_r=1"))
+        assertNotNull(refreshed.item?.posterUrl)
+
+        fakeLibraryRepository.itemDetailsResult = Result.failure(RuntimeException("offline"))
+        viewModel.loadDetails("movie-1", refresh = true)
+        advanceUntilIdle()
+        val afterFailure = viewModel.uiState.value
+        assertEquals("Corrected title", afterFailure.item?.title)
+        assertEquals(null, afterFailure.errorMessage)
+        assertFalse(afterFailure.isLoading)
+    }
+
+    @Test
     fun `excludeTag delegates to settingsDataStore`() = runTest(testDispatcher) {
         val settingsDataStore: com.adulthub.tv.data.local.SettingsDataStore = mockk(relaxed = true)
         val viewModel = ItemDetailViewModel(

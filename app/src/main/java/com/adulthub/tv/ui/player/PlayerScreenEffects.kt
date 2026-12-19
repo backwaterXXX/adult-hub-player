@@ -22,6 +22,7 @@ import com.adulthub.tv.data.local.PreferenceWriteException
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.player.PhashCoordinator
 import com.adulthub.tv.player.PlayerManager
+import com.adulthub.tv.player.adultHubVideoId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -49,6 +50,14 @@ internal fun PlayerLifecycleEffects(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 playerManager.pause()
+                val positionMs = playerManager.currentPositionMs.value
+                val sessionId = getReportingSessionId()
+                viewModel.playbackReporter.reportProgressNow(
+                    positionMs,
+                    isPaused = true,
+                    sessionId = sessionId
+                )
+                viewModel.checkpointProgressOnPause(positionMs)
             }
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
@@ -77,6 +86,12 @@ internal fun PlayerPlaybackEffects(
     onShowOsd: () -> Unit
 ) {
     val latestReadyState by rememberUpdatedState(readyState)
+    val phashItem = readyState?.item
+    DisposableEffect(phashItem?.id) {
+        onDispose {
+            phashItem?.let { adultHubVideoId(it) }?.let { phashCoordinator.stopObservation(it) }
+        }
+    }
     // Connect PlayerManager callbacks to ViewModel and PlaybackReporter
     LaunchedEffect(playerManager) {
         // A runtime error often means that the stream address expired. The retry

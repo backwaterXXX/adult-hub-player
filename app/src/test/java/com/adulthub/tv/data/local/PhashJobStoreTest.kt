@@ -52,6 +52,17 @@ class PhashJobStoreTest {
     }
 
     @Test
+    fun `persisted polls and api mode survive an update of the same task`() = runTest {
+        val store = createStore(backgroundScope)
+
+        store.save(StoredPhashJob(videoId = "video-1", jobId = "job-1", state = "queued", startedAt = 5_000L, polls = 1, apiMode = "v1"))
+        store.save(StoredPhashJob(videoId = "video-1", jobId = "job-1", state = "processing", startedAt = 5_000L, polls = 2))
+
+        assertEquals(2, store.get("video-1")?.polls)
+        assertEquals("v1", store.get("video-1")?.apiMode)
+    }
+
+    @Test
     fun `a new task for the same video gets its own start time`() = runTest {
         val store = createStore(backgroundScope)
 

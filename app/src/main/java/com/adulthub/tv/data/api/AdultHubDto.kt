@@ -1,16 +1,39 @@
 package com.adulthub.tv.data.api
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 
 @Serializable
 data class VersionDiscoveryDto(
     @SerialName("api_version") val apiVersion: String = "",
     @SerialName("server_version") val serverVersion: String = "",
     @SerialName("status") val status: String = "",
-    @SerialName("capabilities") val capabilities: Map<String, Boolean> = emptyMap(),
+    @SerialName("capabilities") val capabilities: Map<String, JsonElement> = emptyMap(),
     @SerialName("endpoints") val endpoints: Map<String, String> = emptyMap()
 )
+
+fun VersionDiscoveryDto.booleanCapability(name: String): Boolean? = (capabilities[name] as? JsonPrimitive)?.booleanOrNull
+
+fun VersionDiscoveryDto.intCapability(name: String): Int? = (capabilities[name] as? JsonPrimitive)?.intOrNull
+
+/** The server advertises metrics_version=2 explicitly; no guessing from a version string. */
+fun playbackQualityMetricsVersionOf(version: VersionDiscoveryDto?): Int {
+    val explicit = version?.intCapability("playback_quality_metrics_version")
+    // Accept the boolean aliases used by synthetic fixtures/mocks as well.
+    val aliases = listOf("playback_quality_v2", "playback_quality_metrics_v2", "quality_metrics_v2")
+    return when {
+        version == null -> 1
+        explicit != null -> if (explicit >= 2) 2 else 1
+        aliases.any { version.booleanCapability(it) == true } -> 2
+        else -> 1
+    }
+}
 
 @Serializable
 data class AuthLoginRequestDto(
@@ -224,6 +247,36 @@ data class PlaybackQualityReportDto(
     @SerialName("seek_instant_count") val seekInstantCount: Int = 0,
     @SerialName("dropped_frames") val droppedFrames: Int = 0,
     @SerialName("retry_count") val retryCount: Int = 0
+)
+
+/**
+ * Partial v2 report. Nullable fields keep the default null and
+ * @EncodeDefault(NEVER), so an unmeasured value is omitted from JSON instead of
+ * being sent as a fabricated zero (or as a null rejected by the 0.8.6 backend
+ * for non-nullable counters). Counters remain cumulative session counters.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class PlaybackQualityReportV2Dto(
+    @SerialName("session_id") val sessionId: String,
+    val started: Boolean,
+    @SerialName("metrics_version") val metricsVersion: Int = 2,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("first_frame_ms") val firstFrameMs: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("rebuffer_count") val rebufferCount: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("rebuffer_duration_ms") val rebufferDurationMs: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("seek_resume_count") val seekResumeCount: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("seek_resume_avg_ms") val seekResumeAvgMs: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("seek_instant_count") val seekInstantCount: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("dropped_frames") val droppedFrames: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("retry_count") val retryCount: Int? = null
 )
 
 @Serializable

@@ -59,9 +59,17 @@ fun MobileLibraryScreen(
     initialCategoryId: String?,
     onItem: (String) -> Unit,
     onPlay: (String) -> Unit,
-    onPerson: (String, String) -> Unit
+    onPerson: (String, String) -> Unit,
+    isCurrentDestination: Boolean = true
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    var hasBeenCurrentDestination by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(isCurrentDestination) {
+        if (isCurrentDestination) {
+            if (hasBeenCurrentDestination) vm.refreshVisible()
+            hasBeenCurrentDestination = true
+        }
+    }
     // The tab lives in the view model only: it is restored from the SavedStateHandle after
     // process death, and the saved per-tab focus item is written for the tab that is shown.
     val tab = state.selectedTab

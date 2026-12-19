@@ -75,6 +75,9 @@ fun LibraryScreen(
     LaunchedEffect(isCurrentDestination) {
         if (isCurrentDestination) {
             if (hasBeenCurrentDestination) {
+                // Refresh only the visible fragment/changed items; the list stays
+                // composed so focus, scroll and filters are kept.
+                viewModel.refreshVisible()
                 delay(100L)
                 runCatching { contentFocusRequester.restoreFocusedChild() }
             }

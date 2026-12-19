@@ -149,6 +149,8 @@ data class ChannelsTabState(
 
 data class LibraryUiState(
     val selectedTab: LibraryTab = LibraryTab.ALL,
+    /** Cache-busting revision for artwork after a return-time refresh. */
+    val catalogRevision: Long = 0L,
     val allState: AllItemsTabState = AllItemsTabState(),
     /** Reuses the All tab shape: the Random tab has the same filters and grid. */
     val randomState: AllItemsTabState = AllItemsTabState(),

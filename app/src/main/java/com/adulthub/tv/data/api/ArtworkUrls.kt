@@ -46,3 +46,14 @@ private fun hasWidthParameter(url: String): Boolean {
         name == "w" || name == "width"
     }
 }
+
+/**
+ * Appends a cache-busting revision to an artwork URL after the catalog/detail was
+ * refreshed. The backend ignores the query parameter; Coil gets a new cache key
+ * and revalidates a changed picture under the same stable artwork path.
+ */
+fun withArtworkRefresh(url: String, revision: Long): String {
+    if (url.isBlank() || revision <= 0L) return url
+    val separator = if (url.contains('?')) '&' else '?'
+    return "${url}${separator}_r=$revision"
+}

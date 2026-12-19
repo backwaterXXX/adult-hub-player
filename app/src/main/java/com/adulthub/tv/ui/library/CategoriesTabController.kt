@@ -23,6 +23,8 @@ internal class CategoriesTabController(
 ) {
 
     private var categoryMoviesJob: Job? = null
+    private var categoriesJob: Job? = null
+    private var categoriesGeneration = 0L
 
     fun openCategory(categoryId: String) {
         uiState.update { it.copy(selectedTab = LibraryTab.CATEGORIES) }
@@ -41,12 +43,42 @@ internal class CategoriesTabController(
         }
     }
 
+    fun cancel() {
+        categoriesGeneration += 1
+        categoriesJob?.cancel()
+        categoriesJob = null
+        categoryMoviesJob?.cancel()
+        categoryMoviesJob = null
+    }
+
+    fun refreshVisible() {
+        val category = uiState.value.categoriesState.selectedCategory
+        if (category == null) {
+            loadCategories()
+            return
+        }
+        categoryMoviesJob?.cancel()
+        val loadedCount = uiState.value.categoriesState.categoryMovies.size.coerceIn(60, 100)
+        categoryMoviesJob = scope.launch {
+            val result = libraryRepository.getGenreMoviesPage(
+                genreName = category.name,
+                genreId = category.id,
+                startIndex = 0,
+                limit = loadedCount
+            )
+            uiState.update { state -> state.withCategoryMoviesResult(category, result, reset = true, startIndex = 0) }
+        }
+    }
+
     fun loadCategories() {
-        scope.launch {
+        categoriesJob?.cancel()
+        val generation = ++categoriesGeneration
+        categoriesJob = scope.launch {
             uiState.update { state ->
                 state.copy(categoriesState = state.categoriesState.copy(isLoading = true, errorMessage = null))
             }
             val result = libraryRepository.getGenres()
+            if (generation != categoriesGeneration) return@launch
             uiState.update { state ->
                 result.fold(
                     onSuccess = { categories ->

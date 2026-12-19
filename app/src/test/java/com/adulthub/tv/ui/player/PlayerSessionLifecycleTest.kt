@@ -16,6 +16,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -270,6 +271,87 @@ class PlayerSessionLifecycleTest {
         assertEquals("https://resolver.example.com/fresh.mp4", refreshed)
         // A different item has no stream address of this playback.
         assertNull(viewModel.resolveFreshStreamUrl("movie-9"))
+    }
+
+    @Test
+    fun `pause checkpoint writes immediately and an older delayed write cannot overwrite newer progress`() = runTest(testDispatcher) {
+        fakeLibraryRepo.itemResult = Result.success(firstItem)
+        val store = GatedProgressStore()
+        val persistenceScope = CoroutineScope(testDispatcher)
+        val reporter = PlaybackReporter(fakePlaybackRepo, CoroutineScope(testDispatcher))
+        val viewModel = PlayerViewModel(
+            libraryRepository = fakeLibraryRepo,
+            playbackRepository = fakePlaybackRepo,
+            settingsDataStore = settingsDataStore,
+            playbackReporter = reporter,
+            telegramProgressStore = store,
+            persistenceScope = persistenceScope,
+            context = context
+        )
+        viewModel.loadItem("movie-1")
+        advanceTimeBy(1_000L)
+        runCurrent()
+        viewModel.startReportingSession(
+            itemId = "movie-1",
+            mediaSourceId = null,
+            playSessionId = null,
+            playMethod = PlayMethod.DIRECT_PLAY,
+            getCurrentPositionMs = { 0L },
+            getIsPaused = { true }
+        )
+
+        viewModel.checkpointProgressOnPause(20_000L)
+        runCurrent()
+        assertTrue(store.started.isCompleted)
+        viewModel.checkpointProgressOnPause(30_000L)
+        runCurrent()
+        store.gate.complete(Unit)
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(listOf(20_000L, 30_000L), store.recorded)
+
+        // The same position/state is deduplicated.
+        viewModel.checkpointProgressOnPause(30_000L)
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(listOf(20_000L, 30_000L), store.recorded)
+
+        // The reporter uses a standalone scope in this test; stop its periodic loop
+        // so the test scheduler can become idle.
+        reporter.cancelForAccountChange()
+        runCurrent()
+    }
+}
+
+private class GatedProgressStore :
+    TelegramProgressStore(
+        context = mockk(relaxed = true),
+        accountKeyProvider = com.adulthub.tv.data.local.AccountKeyProvider.ANONYMOUS,
+        dataStore = mockk(relaxed = true)
+    ) {
+    val started = CompletableDeferred<Unit>()
+    val gate = CompletableDeferred<Unit>()
+    val recorded = mutableListOf<Long>()
+    private var first = true
+
+    override suspend fun getProgress(providerVideoId: String, accountKey: String?): TelegramProgressRecord? = null
+
+    override suspend fun saveProgress(
+        providerVideoId: String,
+        positionMs: Long,
+        durationMs: Long,
+        title: String,
+        thumbnailUrl: String?,
+        channelId: String?,
+        isPlayed: Boolean,
+        accountKey: String?
+    ) {
+        if (first) {
+            first = false
+            started.complete(Unit)
+            gate.await()
+        }
+        recorded += positionMs
     }
 }
 

@@ -1,6 +1,9 @@
 package com.adulthub.tv.data.resolver
 
+import com.adulthub.tv.data.api.VersionDiscoveryDto
 import com.adulthub.tv.data.local.SettingsDataStore
+import okhttp3.ResponseBody
+import retrofit2.Response
 
 /** Resolves the configured origin for each call while reusing Retrofit clients per origin. */
 class DynamicResolverApi(
@@ -32,6 +35,16 @@ class DynamicResolverApi(
     override suspend fun search(query: String, provider: String): List<VideoDto> = api().search(query, provider)
 
     override suspend fun getPerformerBio(name: String): PerformerBioDto = api().getPerformerBio(name)
+
+    override suspend fun getVersion(): VersionDiscoveryDto = api().getVersion()
+
+    override suspend fun generatePhashV1(authorization: String, body: PhashGenerationRequest): PhashGenerationDto = api().generatePhashV1(authorization, body)
+
+    override suspend fun getPhashJobV1(authorization: String, jobId: String): PhashJobStatusDto = api().getPhashJobV1(authorization, jobId)
+
+    override suspend fun getPhashThumbnailV1(authorization: String, videoId: String): Response<ResponseBody> = api().getPhashThumbnailV1(authorization, videoId)
+
+    override suspend fun getPhashThumbnail(authorization: String, videoId: String): Response<ResponseBody> = api().getPhashThumbnail(authorization, videoId)
 
     override suspend fun generatePhash(authorization: String, body: PhashGenerationRequest): PhashGenerationDto = api().generatePhash(authorization, body)
 

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.artworkUrlWithWidth
+import com.adulthub.tv.data.api.withArtworkRefresh
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.ShuffleContextMode
@@ -14,6 +15,7 @@ import com.adulthub.tv.data.model.TvPersonRole
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.ui.components.userFacingMessage
 import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,7 +33,8 @@ data class ItemDetailUiState(
     val isLoadingSimilar: Boolean = false,
     val isFavorite: Boolean = false,
     val isChangingHidden: Boolean = false,
-    val hiddenError: String? = null
+    val hiddenError: String? = null,
+    val artworkRevision: Long = 0L
 )
 
 sealed interface ItemDetailNavEvent {
@@ -56,46 +59,66 @@ class ItemDetailViewModel(
 
     private var currentItemId: String? = null
     private var randomNavigationInFlight = false
+    private var loadJob: Job? = null
+    private var similarJob: Job? = null
 
-    fun loadDetails(itemId: String) {
-        if (currentItemId == itemId && _uiState.value.item != null) return
+    fun loadDetails(itemId: String, refresh: Boolean = false) {
+        val sameItem = currentItemId == itemId && _uiState.value.item != null
+        if (!refresh && sameItem) return
         currentItemId = itemId
+        loadJob?.cancel()
+        similarJob?.cancel()
+        val owner = clientManager.currentSessionIdentity()
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, isLoadingSimilar = false) }
-            val itemResult = libraryRepository.getItemDetails(itemId)
-
-            _uiState.update { state ->
-                itemResult.fold(
-                    onSuccess = { item ->
-                        state.copy(
-                            item = item,
-                            isFavorite = item.isFavorite,
-                            isLoading = false
-                        )
-                    },
-                    onFailure = { error ->
-                        state.copy(
-                            isLoading = false,
-                            errorMessage = error.userFacingMessage(context, R.string.library_error_movie_details)
-                        )
-                    }
+        loadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = !sameItem,
+                    errorMessage = null,
+                    isLoadingSimilar = sameItem && it.isLoadingSimilar
                 )
             }
-
+            val itemResult = libraryRepository.getItemDetails(itemId)
+            if (currentItemId != itemId || owner != clientManager.currentSessionIdentity()) return@launch
             val loadedItem = itemResult.getOrNull()
+            _uiState.update { state ->
+                itemResult.fold(
+                    onSuccess = { item -> loadedDetailState(state, item, refresh) },
+                    onFailure = { error -> failedDetailState(state, error) }
+                )
+            }
             if (loadedItem != null && !loadedItem.isTelegram) {
-                loadSimilar(itemId)
+                loadSimilar(itemId, owner)
             }
         }
     }
 
-    private fun loadSimilar(itemId: String) {
-        viewModelScope.launch {
+    private fun loadedDetailState(state: ItemDetailUiState, item: TvItem, refresh: Boolean): ItemDetailUiState = state.copy(
+        item = item,
+        isFavorite = item.isFavorite,
+        isLoading = false,
+        errorMessage = null,
+        artworkRevision = if (refresh) state.artworkRevision + 1L else state.artworkRevision
+    )
+
+    private fun failedDetailState(state: ItemDetailUiState, error: Throwable): ItemDetailUiState = if (state.item != null) {
+        // A failed background refresh keeps the already visible details.
+        state.copy(isLoading = false, errorMessage = null)
+    } else {
+        state.copy(
+            isLoading = false,
+            errorMessage = error.userFacingMessage(context, R.string.library_error_movie_details)
+        )
+    }
+
+    private fun loadSimilar(itemId: String, owner: com.adulthub.tv.data.api.SessionIdentity?) {
+        similarJob?.cancel()
+        similarJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingSimilar = true) }
             val similarResult = libraryRepository.getSimilarItems(itemId, limit = 12)
-            // The screen may already show another item when the answer arrives.
-            if (currentItemId != itemId) return@launch
+            // The screen may already show another item, or another account may be
+            // active, when the answer arrives.
+            if (currentItemId != itemId || owner != clientManager.currentSessionIdentity()) return@launch
             _uiState.update { state ->
                 state.copy(
                     similarItems = similarResult.getOrDefault(emptyList()),
@@ -300,6 +323,7 @@ class ItemDetailViewModel(
 
     fun getBackdropImageUrl(item: TvItem): String {
         val base = clientManager.currentServerUrl?.trimEnd('/') ?: ""
+        val revision = _uiState.value.artworkRevision
         if (!item.backdropUrl.isNullOrBlank()) {
             val backdrop = item.backdropUrl.trim()
             val url = if (backdrop.startsWith("http://", ignoreCase = true) || backdrop.startsWith("https://", ignoreCase = true) || base.isEmpty()) {
@@ -307,7 +331,7 @@ class ItemDetailViewModel(
             } else {
                 "$base/${backdrop.trimStart('/')}"
             }
-            return artworkUrlWithWidth(url, DETAIL_ARTWORK_WIDTH)
+            return withArtworkRefresh(artworkUrlWithWidth(url, DETAIL_ARTWORK_WIDTH), revision)
         }
         if (!item.posterUrl.isNullOrBlank()) {
             val poster = item.posterUrl.trim()
@@ -316,16 +340,19 @@ class ItemDetailViewModel(
             } else {
                 "$base/${poster.trimStart('/')}"
             }
-            return artworkUrlWithWidth(url, DETAIL_ARTWORK_WIDTH)
+            return withArtworkRefresh(artworkUrlWithWidth(url, DETAIL_ARTWORK_WIDTH), revision)
         }
         return if (base.isNotEmpty()) {
-            artworkUrlWithWidth("$base/api/v1/artwork/video/${item.id}/backdrop", DETAIL_ARTWORK_WIDTH)
+            withArtworkRefresh(
+                artworkUrlWithWidth("$base/api/v1/artwork/video/${item.id}/backdrop", DETAIL_ARTWORK_WIDTH),
+                revision
+            )
         } else {
             ""
         }
     }
 
-    fun getItemImageUrl(item: TvItem): String = clientManager.getItemImageUrl(item)
+    fun getItemImageUrl(item: TvItem): String = withArtworkRefresh(clientManager.getItemImageUrl(item), _uiState.value.artworkRevision)
 
     private companion object {
         /** The detail hero fills the screen, so it asks for the largest derivative. */

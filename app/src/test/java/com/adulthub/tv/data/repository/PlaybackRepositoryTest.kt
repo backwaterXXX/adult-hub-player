@@ -3,8 +3,10 @@ package com.adulthub.tv.data.repository
 import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.PlaybackDescriptorDto
+import com.adulthub.tv.data.api.PlaybackQualityReportV2Dto
 import com.adulthub.tv.data.api.PlaybackRenditionDto
 import com.adulthub.tv.data.api.SessionIdentity
+import com.adulthub.tv.data.api.VersionDiscoveryDto
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.PlayMethod
 import com.adulthub.tv.data.model.TvItem
@@ -17,6 +19,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -335,6 +338,60 @@ class PlaybackRepositoryTest {
         } catch (e: CancellationException) {
             assertEquals("Cancelled", e.message)
         }
+    }
+
+    @Test
+    fun `playback quality capability uses metrics_version 2 and sends the partial v2 body`() = runTest {
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        val mockApi = mockk<AdultHubApi>(relaxed = true)
+        val owner = SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+
+        every { clientManager.getSessionSnapshot() } returns com.adulthub.tv.data.api.ClientSession(
+            serverUrl = "https://adulthub.example.com",
+            accessToken = "token-a",
+            userId = "user-a",
+            generation = 1
+        )
+        every { clientManager.createApi("https://adulthub.example.com", "token-a") } returns mockApi
+        every { clientManager.currentSessionIdentity() } returns owner
+        coEvery { mockApi.getVersion() } returns VersionDiscoveryDto(
+            serverVersion = "0.8.6",
+            capabilities = mapOf("playback_quality_metrics_version" to JsonPrimitive(2))
+        )
+
+        val repository = PlaybackRepository(clientManager, settingsDataStore)
+        assertEquals(2, repository.playbackQualityMetricsVersion(owner))
+        assertEquals(2, repository.playbackQualityMetricsVersion(owner))
+        coVerify(exactly = 1) { mockApi.getVersion() }
+
+        val report = PlaybackQualityReportV2Dto(
+            sessionId = "session-12345678",
+            started = true,
+            firstFrameMs = 850
+        )
+        assertTrue(repository.reportPlaybackQualityV2(report, owner).isSuccess)
+        coVerify(exactly = 1) { mockApi.reportPlaybackQualityV2(report) }
+        coVerify(exactly = 0) { mockApi.reportPlaybackQuality(any()) }
+    }
+
+    @Test
+    fun `playback quality capability stays on v1 for an older server`() = runTest {
+        val clientManager = mockk<AdultHubClientManager>(relaxed = true)
+        val settingsDataStore = mockk<SettingsDataStore>(relaxed = true)
+        val mockApi = mockk<AdultHubApi>(relaxed = true)
+        val owner = SessionIdentity("https://adulthub.example.com", "user-a", generation = 2)
+        every { clientManager.getSessionSnapshot() } returns com.adulthub.tv.data.api.ClientSession(
+            serverUrl = "https://adulthub.example.com",
+            accessToken = "token-a",
+            userId = "user-a",
+            generation = 2
+        )
+        every { clientManager.createApi("https://adulthub.example.com", "token-a") } returns mockApi
+        every { clientManager.currentSessionIdentity() } returns owner
+        coEvery { mockApi.getVersion() } returns VersionDiscoveryDto(serverVersion = "0.8.5", capabilities = emptyMap())
+        val repository = PlaybackRepository(clientManager, settingsDataStore)
+        assertEquals(1, repository.playbackQualityMetricsVersion(owner))
     }
 
     @Test

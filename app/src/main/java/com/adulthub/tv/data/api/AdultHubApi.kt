@@ -137,6 +137,9 @@ interface AdultHubApi {
     @POST("api/v1/usage/playback-quality")
     suspend fun reportPlaybackQuality(@Body body: PlaybackQualityReportDto): GenericOkResponseDto
 
+    @POST("api/v1/usage/playback-quality")
+    suspend fun reportPlaybackQualityV2(@Body body: PlaybackQualityReportV2Dto): GenericOkResponseDto
+
     @GET("api/v1/user/watch/{video_id}")
     suspend fun getWatchProgress(@Path("video_id") videoId: String): WatchProgressDto
 

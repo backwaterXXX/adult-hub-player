@@ -77,6 +77,9 @@ fun ItemDetailScreen(
     LaunchedEffect(isCurrentDestination, itemId) {
         if (isCurrentDestination) {
             if (hasBeenCurrentDestination) {
+                // Coming back from the player refreshes changed metadata and artwork
+                // while preserving the focused card/action.
+                viewModel.loadDetails(itemId, refresh = true)
                 delay(100L)
                 runCatching { contentFocusRequester.restoreFocusedChild() }
             }

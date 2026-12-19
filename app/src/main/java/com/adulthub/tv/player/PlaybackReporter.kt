@@ -77,7 +77,9 @@ class PlaybackReporter(
         @Volatile
         var hasStarted: Boolean = false,
         @Volatile
-        var stopped: Boolean = false
+        var stopped: Boolean = false,
+        @Volatile
+        var lastProgressReport: Pair<Long, Boolean>? = null
     )
 
     @Synchronized
@@ -143,14 +145,45 @@ class PlaybackReporter(
 
     @Synchronized
     fun reportProgressNow(positionMs: Long, isPaused: Boolean, sessionId: Long? = null) {
-        val session = currentSession?.takeIf { (sessionId == null || it.sessionId == sessionId) && it.hasStarted } ?: return
-        synchronized(pendingProgressLock) {
-            pendingProgress = ReportCommand.Progress(session, positionMs, isPaused)
-            if (pendingProgressJob?.isActive == true) return
-            pendingProgressJob = coroutineScope.launch {
-                delay(PROGRESS_COALESCE_MS)
-                flushPendingProgress()
+        val session = currentSession?.takeIf { (sessionId == null || it.sessionId == sessionId) && it.hasStarted }
+        if (session != null) {
+            val key = positionMs.coerceAtLeast(0L) to isPaused
+            synchronized(pendingProgressLock) {
+                // Pause and the periodic tick often describe the same position;
+                // send it once, not once per caller/lifecycle event.
+                if (session.lastProgressReport != key) {
+                    session.lastProgressReport = key
+                    pendingProgress = ReportCommand.Progress(session, positionMs, isPaused)
+                    if (isPaused) {
+                        // A pause/background checkpoint is written now, not after coalescing.
+                        pendingProgressJob?.cancel()
+                        pendingProgressJob = null
+                        flushPendingProgress()
+                    } else if (pendingProgressJob?.isActive != true) {
+                        pendingProgressJob = coroutineScope.launch {
+                            delay(PROGRESS_COALESCE_MS)
+                            flushPendingProgress()
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    /** Drops queued work and stops reporting when the account/session changes. */
+    @Synchronized
+    fun cancelForAccountChange() {
+        currentSession?.stopped = true
+        currentSession = null
+        reportingJob?.cancel()
+        reportingJob = null
+        synchronized(pendingProgressLock) {
+            pendingProgressJob?.cancel()
+            pendingProgressJob = null
+            pendingProgress = null
+        }
+        synchronized(commandLock) {
+            queuedCommands.clear()
         }
     }
 

@@ -197,6 +197,68 @@ class PlaybackReporterTest {
     }
 
     @Test
+    fun `pause progress is sent immediately and duplicate pause events are coalesced`() = runTest(testDispatcher) {
+        val reporter = PlaybackReporter(fakePlaybackRepo, CoroutineScope(testDispatcher))
+        reporter.startSession(
+            itemId = "movie-123",
+            mediaSourceId = "ms-1",
+            playSessionId = "ps-1",
+            playMethod = PlayMethod.DIRECT_PLAY,
+            getCurrentPositionMs = { 1_000L },
+            getIsPaused = { true }
+        )
+        reporter.reportStart(0L, canSeek = true)
+        runCurrent()
+
+        reporter.reportProgressNow(1_000L, isPaused = true)
+        runCurrent()
+        // No 500 ms coalescing delay for a pause/background checkpoint.
+        assertEquals(1_000L * 10_000L, fakePlaybackRepo.lastReportedProgressTicks)
+        assertEquals(1, fakePlaybackRepo.progressReportCount)
+
+        // ON_PAUSE and ON_STOP often arrive together at the same position.
+        reporter.reportProgressNow(1_000L, isPaused = true)
+        runCurrent()
+        assertEquals(1, fakePlaybackRepo.progressReportCount)
+
+        reporter.reportProgressNow(2_000L, isPaused = true)
+        runCurrent()
+        assertEquals(2, fakePlaybackRepo.progressReportCount)
+        assertEquals(2_000L * 10_000L, fakePlaybackRepo.lastReportedProgressTicks)
+        reporter.stopSession(2_000L)
+        runCurrent()
+    }
+
+    @Test
+    fun `cancelForAccountChange drops queued reports before the next account`() = runTest(testDispatcher) {
+        val accountA = SessionIdentity("https://adulthub.example.com", "user-a", generation = 1)
+        fakePlaybackRepo.activeIdentity = accountA
+        val gate = CompletableDeferred<Unit>()
+        fakePlaybackRepo.progressGate = gate
+        val reporter = PlaybackReporter(fakePlaybackRepo, CoroutineScope(testDispatcher))
+        reporter.startSession(
+            itemId = "movie-123",
+            mediaSourceId = "ms-1",
+            playSessionId = "ps-1",
+            playMethod = PlayMethod.DIRECT_PLAY,
+            getCurrentPositionMs = { 1_000L },
+            getIsPaused = { false }
+        )
+        reporter.reportStart(0L, canSeek = true)
+        runCurrent()
+        reporter.reportProgressNow(1_000L, isPaused = false)
+        advanceTimeBy(500L)
+        runCurrent()
+        reporter.stopSession(2_000L)
+        reporter.cancelForAccountChange()
+
+        fakePlaybackRepo.activeIdentity = SessionIdentity("https://adulthub.example.com", "user-b", generation = 2)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(null, fakePlaybackRepo.lastReportedStoppedTicks)
+    }
+
+    @Test
     fun `closing a playback before the resume choice reports nothing`() = runTest(testDispatcher) {
         val reporter = PlaybackReporter(fakePlaybackRepo, CoroutineScope(testDispatcher))
 

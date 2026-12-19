@@ -1,5 +1,8 @@
 package com.adulthub.tv.data.resolver
 
+import com.adulthub.tv.data.api.VersionDiscoveryDto
+import okhttp3.ResponseBody
+import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
@@ -37,6 +40,33 @@ interface ResolverApi {
     suspend fun getPerformerBio(
         @Query("name") name: String
     ): PerformerBioDto
+
+    @GET("api/v1/version")
+    suspend fun getVersion(): VersionDiscoveryDto
+
+    @POST("api/v1/video-phash/generate")
+    suspend fun generatePhashV1(
+        @Header("Authorization") authorization: String,
+        @Body body: PhashGenerationRequest
+    ): PhashGenerationDto
+
+    @GET("api/v1/video-phash/jobs/{job_id}")
+    suspend fun getPhashJobV1(
+        @Header("Authorization") authorization: String,
+        @Path("job_id") jobId: String
+    ): PhashJobStatusDto
+
+    @GET("api/v1/video-phash/thumbnail")
+    suspend fun getPhashThumbnailV1(
+        @Header("Authorization") authorization: String,
+        @Query("video_id") videoId: String
+    ): Response<ResponseBody>
+
+    @GET("admin/api/v2/video-phash/thumbnail")
+    suspend fun getPhashThumbnail(
+        @Header("Authorization") authorization: String,
+        @Query("video_id") videoId: String
+    ): Response<ResponseBody>
 
     @POST("admin/api/v2/video-phash/generate")
     suspend fun generatePhash(

@@ -56,6 +56,8 @@ import com.adulthub.tv.data.model.ShuffleContextMode
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPerson
 import com.adulthub.tv.data.model.TvPersonRole
+import com.adulthub.tv.data.network.ImageTokenOriginPolicy
+import com.adulthub.tv.data.resolver.PhashEndpointResolver
 import com.adulthub.tv.ui.components.MovieCard
 import com.adulthub.tv.ui.components.PersonCard
 import com.adulthub.tv.ui.components.TvPrimaryButton
@@ -67,6 +69,7 @@ import com.adulthub.tv.ui.theme.OledBlack
 import com.adulthub.tv.ui.theme.SurfaceDark
 import com.adulthub.tv.ui.theme.TextPrimary
 import com.adulthub.tv.ui.theme.TextSecondary
+import org.koin.compose.koinInject
 
 @Composable
 internal fun ItemDetailHeroBackdrop(
@@ -77,8 +80,9 @@ internal fun ItemDetailHeroBackdrop(
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val endpointResolver: PhashEndpointResolver = koinInject()
     var phashThumbnailUrl by remember(item.id) { mutableStateOf<String?>(null) }
-    var usePhashBackdrop by remember(item.id) { mutableStateOf(false) }
+    var usePhashBackdrop by remember(item.id, backdropUrl) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -90,10 +94,8 @@ internal fun ItemDetailHeroBackdrop(
                 ?: item.id.takeIf { it.startsWith("telegram:") }?.removePrefix("telegram:")
             if (rawId != null) {
                 runCatching {
-                    val configured = settingsDataStore.getResolverBaseUrl().trimEnd('/')
-                    val base = settingsDataStore.requireAllowedServiceUrl(configured).normalized.trimEnd('/')
                     val videoId = if (rawId.startsWith("telegram:")) rawId else "telegram:$rawId"
-                    phashThumbnailUrl = "$base/admin/api/v2/video-phash/thumbnail?video_id=${Uri.encode(videoId)}"
+                    phashThumbnailUrl = endpointResolver.thumbnailUrlForConfiguredResolver(Uri.encode(videoId))
                 }
             }
         }
@@ -105,8 +107,12 @@ internal fun ItemDetailHeroBackdrop(
         val backdropRequest = remember(selectedBackdropUrl, item.id) {
             selectedBackdropUrl?.let { url ->
                 ImageRequest.Builder(context).data(url).apply {
+                    val trustedOrigins = listOf(
+                        clientManager.currentServerUrl,
+                        settingsDataStore.resolverBaseUrlSnapshot()
+                    )
                     clientManager.currentAccessToken
-                        ?.takeIf { it.isNotBlank() }
+                        ?.takeIf { it.isNotBlank() && ImageTokenOriginPolicy.allows(url, trustedOrigins) }
                         ?.let {
                             httpHeaders(
                                 NetworkHeaders.Builder()

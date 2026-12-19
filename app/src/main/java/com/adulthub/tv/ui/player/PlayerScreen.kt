@@ -8,6 +8,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -40,7 +41,6 @@ import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.di.PLAYBACK_HTTP_CLIENT
 import com.adulthub.tv.player.PhashCoordinator
-import com.adulthub.tv.player.PlaybackTechnicalInfo
 import com.adulthub.tv.player.PlayerManager
 import com.adulthub.tv.player.adultHubVideoId
 import com.adulthub.tv.ui.theme.OledBlack
@@ -218,6 +218,21 @@ fun PlayerScreen(
     }
 
     val readyState = uiState as? PlayerUiState.Ready
+    val latestReadyForReport by rememberUpdatedState(readyState)
+    DisposableEffect(playerManager) {
+        onDispose {
+            // Emergency/composition disposal path. The reporter is idempotent per
+            // playback, so an explicit exit or EOF cannot report the session twice.
+            latestReadyForReport?.let { ready ->
+                runCatching {
+                    viewModel.reportPlaybackQuality(
+                        ready,
+                        playerManager.getTechnicalInfo(ready.playbackInfo, ready.resolverLatencyMs)
+                    )
+                }
+            }
+        }
+    }
     val pendingResumeDialogPosition = readyState?.pendingResumePositionMs?.takeIf { it > 0L }
     val phashVideoId = readyState?.item?.let { adultHubVideoId(it) }
     val phashStatus = phashVideoId?.let { phashJobStatuses[it] }
@@ -240,25 +255,6 @@ fun PlayerScreen(
             osdTimerTrigger = System.currentTimeMillis()
         }
     )
-
-    // Technical stats are refreshed on their own timer so that the HUD does not force a
-    // recomposition of the whole player screen.
-    var technicalInfo by remember { mutableStateOf<PlaybackTechnicalInfo?>(null) }
-    LaunchedEffect(showInfoDialog, readyState?.playbackRequestId, playerManager) {
-        if (!showInfoDialog) {
-            technicalInfo = null
-            return@LaunchedEffect
-        }
-        val state = readyState ?: return@LaunchedEffect
-        while (true) {
-            technicalInfo = playerManager.getTechnicalInfo(
-                playbackInfo = state.playbackInfo,
-                resolverLatencyMs = state.resolverLatencyMs,
-                reportedVariant = viewModel.activeVariant()
-            )
-            delay(1_000L)
-        }
-    }
 
     LaunchedEffect(phashVideoId, phashStatus?.message) {
         val message = phashStatus?.message ?: return@LaunchedEffect
@@ -394,7 +390,7 @@ fun PlayerScreen(
                     playPauseFocusRequester = playPauseFocusRequester,
                     phashStatus = phashStatus,
                     hiddenPhashStatusMessage = hiddenPhashStatusMessage,
-                    technicalInfo = technicalInfo,
+                    showInfoDialog = showInfoDialog,
                     isPlaybackEnded = isPlaybackEnded,
                     playerError = playerError,
                     retryMessage = retryMessage,
