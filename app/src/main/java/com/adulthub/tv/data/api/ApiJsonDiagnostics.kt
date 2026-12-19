@@ -15,7 +15,7 @@ import retrofit2.Retrofit
 
 private const val DIAGNOSTIC_TAG = "ApiJson"
 private val JSON_OFFSET = Regex("""\boffset\s+(\d+)""")
-private val JSON_PATH = Regex("""\bat path:?\s+(\$[A-Za-z0-9_.\[\]-]{1,160})""")
+private val JSON_PATH = Regex("""\bat path:?\s+(\$[A-Za-z0-9_.\[\]'\-]{1,160})""")
 
 internal data class JsonResponseMetadata(
     val stage: String,
@@ -67,7 +67,8 @@ internal class JsonDiagnosticConverterFactory(
                 val metadata = (value as? DiagnosticResponseBody)?.metadata
                 val safeMessage = formatJsonDecodeFailure(metadata, type, error)
                 AppLog.w(DIAGNOSTIC_TAG, safeMessage)
-                throw SerializationException(safeMessage, error)
+                // Do not attach the raw kotlinx exception: its message includes a JSON input snippet.
+                throw SerializationException(safeMessage)
             }
         }
     }
@@ -76,40 +77,44 @@ internal class JsonDiagnosticConverterFactory(
 internal fun safeEndpointTemplate(method: String, path: String): String {
     val clean = path.substringBefore('?').trimEnd('/')
     val template = when {
-        clean == "/api/v1/version" -> "/api/v1/version"
-        clean in AUTH_PATHS -> clean
-        clean == "/api/v1/catalog/videos" -> clean
-        clean.startsWith("/api/v1/catalog/videos/") -> "/api/v1/catalog/videos/{id}"
-        clean == "/api/v1/catalog/discover" -> clean
-        clean == "/api/v1/catalog/channels" -> clean
+        clean in FIXED_ENDPOINTS -> clean
+        clean.startsWith("/api/v1/catalog/videos/") -> videoEndpointTemplate(clean)
         clean.startsWith("/api/v1/catalog/channels/") -> "/api/v1/catalog/channels/{id}"
-        clean in CATALOG_FIXED_PATHS -> clean
         clean.startsWith("/api/v1/catalog/performers/") -> "/api/v1/catalog/performers/{id}"
-        clean == "/api/v1/catalog/performers" -> clean
-        clean == "/api/v1/playback/capabilities" -> clean
+        clean.startsWith("/api/v1/playback/prewarm/") -> "/api/v1/playback/prewarm/{id}"
+        clean.startsWith("/api/v1/playback/renditions/") -> "/api/v1/playback/renditions/{id}"
         clean.startsWith("/api/v1/playback/") -> "/api/v1/playback/{id}"
-        clean == "/api/v1/usage/playback-quality" -> clean
-        clean == "/api/v1/user/favorites" -> clean
-        clean.startsWith("/api/v1/user/") -> "/api/v1/user/{id}"
-        clean == "/api/v1/handoff/receive" -> clean
+        clean.startsWith("/api/v1/user/watch/") -> "/api/v1/user/watch/{id}"
+        clean.startsWith("/api/v1/user/hidden/") -> "/api/v1/user/hidden/{id}"
+        clean.startsWith("/api/v1/user/favorites/") -> "/api/v1/user/favorites/{id}"
         clean.startsWith("/api/v1/handoff/receive/") -> "/api/v1/handoff/receive/{id}"
         else -> "/api/v1/{other}"
     }
     return "$method $template"
 }
 
-private val AUTH_PATHS = setOf(
+private fun videoEndpointTemplate(path: String): String {
+    return if (path.endsWith("/similar")) "/api/v1/catalog/videos/{id}/similar" else "/api/v1/catalog/videos/{id}"
+}
+
+private val FIXED_ENDPOINTS = setOf(
+    "/api/v1/version",
     "/api/v1/auth/login",
     "/api/v1/auth/refresh",
     "/api/v1/auth/revoke",
     "/api/v1/auth/pair/init",
-    "/api/v1/auth/pair/status"
-)
-
-private val CATALOG_FIXED_PATHS = setOf(
+    "/api/v1/auth/pair/status",
+    "/api/v1/catalog/videos",
+    "/api/v1/catalog/discover",
+    "/api/v1/catalog/channels",
     "/api/v1/catalog/categories",
     "/api/v1/catalog/studios",
-    "/api/v1/catalog/tags"
+    "/api/v1/catalog/tags",
+    "/api/v1/catalog/performers",
+    "/api/v1/playback/capabilities",
+    "/api/v1/usage/playback-quality",
+    "/api/v1/user/favorites",
+    "/api/v1/handoff/receive"
 )
 
 internal fun safeContentType(contentType: MediaType?): String = contentType?.let { "${it.type}/${it.subtype}" } ?: "unknown"
