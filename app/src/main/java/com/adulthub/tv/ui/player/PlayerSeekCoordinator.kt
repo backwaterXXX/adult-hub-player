@@ -18,8 +18,7 @@ internal const val MAX_SEEK_STEP_SECONDS = 60
  * Polling keeps updating the real player position, but it must not overwrite the
  * target the viewer has already chosen with repeated remote presses.
  */
-internal fun displayedSeekPosition(previewPositionMs: Long?, playerPositionMs: Long): Long =
-    previewPositionMs ?: playerPositionMs
+internal fun displayedSeekPosition(previewPositionMs: Long?, playerPositionMs: Long): Long = previewPositionMs ?: playerPositionMs
 
 internal fun clampSeekPosition(positionMs: Long, durationMs: Long): Long {
     val upperBound = if (durationMs > 0L) durationMs else Long.MAX_VALUE
