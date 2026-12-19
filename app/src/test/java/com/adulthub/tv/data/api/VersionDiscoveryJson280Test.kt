@@ -50,7 +50,7 @@ class VersionDiscoveryJson280Test {
         @SerialName("server_version") val serverVersion: String = "",
         @SerialName("status") val status: String = "",
         @SerialName("capabilities") val capabilities: Map<String, Boolean> = emptyMap(),
-        @SerialName("endpoints") val endpoints: Map<String, String> = emptyMap(),
+        @SerialName("endpoints") val endpoints: Map<String, String> = emptyMap()
     )
 
     @Test
@@ -77,7 +77,7 @@ class VersionDiscoveryJson280Test {
             // depending on the kotlinx.serialization version's reporting strategy.
             assertTrue(
                 "Expected offset 279 or 280 in error, got: $message",
-                message.contains("279") || message.contains("280"),
+                message.contains("279") || message.contains("280")
             )
         }
     }
@@ -95,7 +95,7 @@ class VersionDiscoveryJson280Test {
             println("SEEK58 legacy-DTO error (minimal config): $message")
             assertTrue(
                 "Expected offset 279 or 280 in error, got: $message",
-                message.contains("279") || message.contains("280"),
+                message.contains("279") || message.contains("280")
             )
         }
     }
@@ -119,7 +119,7 @@ class VersionDiscoveryJson280Test {
         // Backward compatibility: older servers may send booleans or omit the field.
         val older = appJson.decodeFromString(
             VersionDiscoveryDto.serializer(),
-            """{"server_version":"0.8.5","capabilities":{"direct_play":true},"endpoints":{}}""",
+            """{"server_version":"0.8.5","capabilities":{"direct_play":true},"endpoints":{}}"""
         )
         assertEquals(1, playbackQualityMetricsVersionOf(older))
         assertEquals(null, older.intCapability("playback_quality_metrics_version"))
