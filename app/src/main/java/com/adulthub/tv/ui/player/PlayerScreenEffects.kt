@@ -145,21 +145,29 @@ internal fun PlayerPlaybackEffects(
         }
     }
 
-    PlayerPlaybackSessionEffects(
+    PlayerPlaybackStartEffect(
         playerManager = playerManager,
         viewModel = viewModel,
-        phashCoordinator = phashCoordinator,
         readyState = readyState,
         onResetPlaybackUi = onResetPlaybackUi,
         onShowOsd = onShowOsd
     )
+    PlayerPlaybackProgressEffects(
+        playerManager = playerManager,
+        viewModel = viewModel,
+        readyState = readyState
+    )
+    PlayerPlaybackPhashEffect(
+        playerManager = playerManager,
+        phashCoordinator = phashCoordinator,
+        readyState = readyState
+    )
 }
 
 @Composable
-private fun PlayerPlaybackSessionEffects(
+private fun PlayerPlaybackStartEffect(
     playerManager: PlayerManager,
     viewModel: PlayerViewModel,
-    phashCoordinator: PhashCoordinator,
     readyState: PlayerUiState.Ready?,
     onResetPlaybackUi: () -> Unit,
     onShowOsd: () -> Unit
@@ -198,7 +206,14 @@ private fun PlayerPlaybackSessionEffects(
 
         onShowOsd()
     }
+}
 
+@Composable
+private fun PlayerPlaybackProgressEffects(
+    playerManager: PlayerManager,
+    viewModel: PlayerViewModel,
+    readyState: PlayerUiState.Ready?
+) {
     LaunchedEffect(readyState?.playbackRequestId, playerManager) {
         if (readyState == null) return@LaunchedEffect
         while (true) {
@@ -225,7 +240,14 @@ private fun PlayerPlaybackSessionEffects(
             delay(1_000L)
         }
     }
+}
 
+@Composable
+private fun PlayerPlaybackPhashEffect(
+    playerManager: PlayerManager,
+    phashCoordinator: PhashCoordinator,
+    readyState: PlayerUiState.Ready?
+) {
     LaunchedEffect(readyState?.playbackRequestId, playerManager) {
         val state = readyState ?: return@LaunchedEffect
         delay(8_000L)
