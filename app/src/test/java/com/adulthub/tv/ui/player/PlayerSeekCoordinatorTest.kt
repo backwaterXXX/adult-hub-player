@@ -184,7 +184,7 @@ class PlayerSeekCoordinatorTest {
         runCurrent()
         deltas += click(coordinator, direction = 1, accelerate = true, durationMs = 600_000L, playerPositionMs = 60_000L)
 
-        assertEquals(listOf(15_000L, 30_000L, 15_000L, 30_000L, 15_000L), deltas)
+        assertEquals(listOf(15_000L, 30_000L, -15_000L, -30_000L, 15_000L), deltas)
         assertEquals(75_000L, coordinator.previewPositionMs.value)
         advanceTimeBy(160L)
         runCurrent()
