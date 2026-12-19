@@ -34,8 +34,10 @@ internal fun PlayerLifecycleEffects(
     lifecycleOwner: LifecycleOwner?,
     playerManager: PlayerManager,
     viewModel: PlayerViewModel,
-    getReportingSessionId: () -> Long?
+    getReportingSessionId: () -> Long?,
+    onCancelPendingSeek: () -> Unit = {}
 ) {
+    val latestCancelPendingSeek by rememberUpdatedState(onCancelPendingSeek)
     // Keep screen on during playback
     DisposableEffect(Unit) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -49,6 +51,7 @@ internal fun PlayerLifecycleEffects(
     DisposableEffect(activity, playerManager) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                latestCancelPendingSeek()
                 playerManager.pause()
                 val positionMs = playerManager.currentPositionMs.value
                 val sessionId = getReportingSessionId()
@@ -67,6 +70,7 @@ internal fun PlayerLifecycleEffects(
     // Cleanup when leaving screen
     DisposableEffect(playerManager) {
         onDispose {
+            latestCancelPendingSeek()
             viewModel.onExitPlayer(playerManager.currentPositionMs.value, getReportingSessionId())
         }
     }
@@ -83,9 +87,11 @@ internal fun PlayerPlaybackEffects(
     uiState: PlayerUiState,
     getReportingSessionId: () -> Long?,
     onResetPlaybackUi: () -> Unit,
-    onShowOsd: () -> Unit
+    onShowOsd: () -> Unit,
+    onCancelPendingSeek: () -> Unit = {}
 ) {
     val latestReadyState by rememberUpdatedState(readyState)
+    val latestCancelPendingSeek by rememberUpdatedState(onCancelPendingSeek)
     val phashItem = readyState?.item
     DisposableEffect(phashItem?.id) {
         onDispose {
@@ -117,6 +123,7 @@ internal fun PlayerPlaybackEffects(
                 )
             }
             if (viewModel.onPlaybackEnded(playerManager.currentPositionMs.value, session)) {
+                latestCancelPendingSeek()
                 viewModel.playRandomMovie(currentPositionMs = 0L, reportingSessionId = session)
             }
         }
@@ -126,10 +133,16 @@ internal fun PlayerPlaybackEffects(
     // keeps the user from hearing a video the screen no longer shows, and a failed
     // request stops it entirely, so audio never continues behind the error dialog.
     LaunchedEffect(isLoadingRandom) {
-        if (isLoadingRandom) playerManager.pause()
+        if (isLoadingRandom) {
+            latestCancelPendingSeek()
+            playerManager.pause()
+        }
     }
     LaunchedEffect(uiState is PlayerUiState.Error) {
-        if (uiState is PlayerUiState.Error) playerManager.stop()
+        if (uiState is PlayerUiState.Error) {
+            latestCancelPendingSeek()
+            playerManager.stop()
+        }
     }
 
     // Recompose the UI for metadata/favorite changes without restarting this playback request.

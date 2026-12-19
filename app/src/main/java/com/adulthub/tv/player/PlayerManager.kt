@@ -159,6 +159,12 @@ class PlayerManager(
     /** Detaches the view before the player is released. */
     var onBeforeRelease: (() -> Unit)? = null
 
+    /** Receives the real player position so the TV seek preview can retire when the seek lands. */
+    var onPlayerPositionChanged: ((positionMs: Long) -> Unit)? = null
+
+    /** Cancels pending TV seek work before a new media source replaces the current one. */
+    var onPlaybackReplaced: (() -> Unit)? = null
+
     /**
      * Provides a fresh stream URL for an automatic retry.
      *
@@ -194,6 +200,7 @@ class PlayerManager(
                     metrics.onReadyLogged()
                     val currentPos = exoPlayer.currentPosition
                     _currentPositionMs.value = currentPos
+                    notifyPlayerPosition(currentPos)
                     onPlaybackReady?.invoke(currentPos)
                     pendingQualitySwitch?.let { pending ->
                         finishQualitySwitch(pending.phase == QualitySwitchPhase.CANDIDATE)
@@ -222,6 +229,7 @@ class PlayerManager(
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 metrics.onSeekDiscontinuity()
                 _seekRevision.update { it + 1 }
+                notifyPlayerPosition(newPosition.positionMs)
                 pendingSeekCompletionJob?.cancel()
                 pendingSeekCompletionJob = coroutineScope.launch(Dispatchers.Main) {
                     delay(SEEK_BUFFER_CORRELATION_WINDOW_MS)
@@ -237,7 +245,9 @@ class PlayerManager(
                 startPositionPolling()
             } else {
                 stopPositionPolling()
-                _currentPositionMs.value = exoPlayer.currentPosition
+                val positionMs = exoPlayer.currentPosition
+                _currentPositionMs.value = positionMs
+                notifyPlayerPosition(positionMs)
             }
         }
 
@@ -462,6 +472,7 @@ class PlayerManager(
         resumePlayback: Boolean
     ) {
         check(!released) { "Cannot start playback after PlayerManager.release()" }
+        onPlaybackReplaced?.invoke()
         _errorMessage.value = null
         _durationMs.value = 0L
         _seekRevision.update { it + 1 }
@@ -620,6 +631,7 @@ class PlayerManager(
      */
     fun stop() {
         if (released) return
+        onPlaybackReplaced?.invoke()
         finishQualitySwitch(false)
         playbackGeneration += 1
         retryJob?.cancel()
@@ -669,6 +681,12 @@ class PlayerManager(
         exoPlayer.setPlaybackSpeed(speed)
     }
 
+    private fun notifyPlayerPosition(positionMs: Long) {
+        if (positionMs >= 0L) {
+            onPlayerPositionChanged?.invoke(positionMs)
+        }
+    }
+
     private fun startPositionPolling() {
         if (positionPollJob?.isActive == true) return
         positionPollJob = coroutineScope.launch(Dispatchers.Main) {
@@ -676,6 +694,7 @@ class PlayerManager(
                 while (isActive) {
                     val pos = exoPlayer.currentPosition
                     _currentPositionMs.value = pos
+                    notifyPlayerPosition(pos)
                     val dur = exoPlayer.duration
                     if (dur > 0L && _durationMs.value != dur) {
                         _durationMs.value = dur
@@ -701,6 +720,9 @@ class PlayerManager(
     fun release() {
         if (released) return
         released = true
+        onPlaybackReplaced?.invoke()
+        onPlaybackReplaced = null
+        onPlayerPositionChanged = null
         finishQualitySwitch(false)
         // The view is detached before the player is released, so the view never
         // holds a released player.

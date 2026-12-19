@@ -107,6 +107,8 @@ internal fun BoxScope.PlayerReadyContent(
     isOsdVisible: Boolean,
     seekFeedback: String?,
     seekStepSec: Int,
+    nextSeekStepSeconds: Int,
+    seekPreviewPositionMs: Long?,
     playbackSpeed: Float,
     resizeMode: Int,
     qualityState: PlayerQualityState,
@@ -122,6 +124,9 @@ internal fun BoxScope.PlayerReadyContent(
     onShowOsd: () -> Unit,
     onResetOsdTimer: () -> Unit,
     onSeekFeedback: (String) -> Unit,
+    onSeekRelativeTv: (Int) -> Unit,
+    onSeekToAbsolute: (Long) -> Unit,
+    onCancelPendingSeek: () -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
     onResizeModeChange: (Int) -> Unit,
     onToggleInfoDialog: () -> Unit,
@@ -158,19 +163,11 @@ internal fun BoxScope.PlayerReadyContent(
         )
         if (pauseRequested) viewModel.checkpointProgressOnPause(positionMs)
     }
-    val onSeekRelative: (Long) -> Unit = { deltaMs ->
+    val onMobileSeekRelative: (Long) -> Unit = { deltaMs ->
         playerManager.seekBy(deltaMs)
         onSeekFeedback(seekFeedbackLabel(deltaMs))
         viewModel.playbackReporter.reportProgressNow(
             playerManager.currentPositionMs.value,
-            !playerManager.isPlaying.value,
-            reportingSessionId
-        )
-    }
-    val onSeekTo: (Long) -> Unit = { positionMs ->
-        playerManager.seekTo(positionMs)
-        viewModel.playbackReporter.reportProgressNow(
-            positionMs,
             !playerManager.isPlaying.value,
             reportingSessionId
         )
@@ -193,11 +190,14 @@ internal fun BoxScope.PlayerReadyContent(
             onShowOsd = onShowOsd,
             onInteraction = onResetOsdTimer,
             onPlayPauseClick = onPlayPauseClick,
-            onSeekRelative = onSeekRelative,
-            onSeekTo = onSeekTo,
+            onSeekRelative = onMobileSeekRelative,
+            onSeekTo = onSeekToAbsolute,
             isMuted = isMuted,
             onMuteClick = { playerManager.toggleMute() },
-            onRandomClick = { viewModel.playRandomMovie(playerManager.currentPositionMs.value, reportingSessionId) },
+            onRandomClick = {
+                onCancelPendingSeek()
+                viewModel.playRandomMovie(playerManager.currentPositionMs.value, reportingSessionId)
+            },
             onInfoClick = onToggleInfoDialog,
             onBackClick = { onExitPlayer(playerManager.currentPositionMs.value) },
             isFavorite = state.item.isFavorite,
@@ -228,16 +228,18 @@ internal fun BoxScope.PlayerReadyContent(
             onPlayPauseClick = onPlayPauseClick,
             isMuted = isMuted,
             onMuteClick = { playerManager.toggleMute() },
-            onSeekRelative = onSeekRelative,
-            onSeekTo = onSeekTo,
+            onSeekRelative = onSeekRelativeTv,
+            onSeekTo = onSeekToAbsolute,
             onRandomClick = {
+                onCancelPendingSeek()
                 viewModel.playRandomMovie(playerManager.currentPositionMs.value, reportingSessionId)
             },
             onInfoClick = onToggleInfoDialog,
             onBackClick = { onExitPlayer(playerManager.currentPositionMs.value) },
             isFavorite = state.item.isFavorite,
             onToggleFavorite = { viewModel.toggleFavorite() },
-            seekStepSec = seekStepSec,
+            nextSeekStepSeconds = nextSeekStepSeconds,
+            seekPreviewPositionMs = seekPreviewPositionMs,
             playbackSpeed = playbackSpeed,
             onPlaybackSpeedChange = onSpeedChange,
             resizeMode = resizeMode,
@@ -283,6 +285,7 @@ internal fun BoxScope.PlayerReadyContent(
             errorMessage = stringResource(R.string.player_error_no_random),
             onRetry = {
                 if (!isLoadingRandom) {
+                    onCancelPendingSeek()
                     viewModel.playRandomMovie(currentPositionMs = 0L, reportingSessionId = reportingSessionId)
                 }
             },
@@ -297,11 +300,13 @@ internal fun BoxScope.PlayerReadyContent(
             resumePositionMs = pendingResume,
             onResume = {
                 viewModel.onResumeDialogHandled()
+                onCancelPendingSeek()
                 playerManager.seekTo(pendingResume)
                 playerManager.play()
             },
             onStartFromBeginning = {
                 viewModel.onResumeDialogHandled()
+                onCancelPendingSeek()
                 playerManager.seekTo(0L)
                 playerManager.play()
             }
