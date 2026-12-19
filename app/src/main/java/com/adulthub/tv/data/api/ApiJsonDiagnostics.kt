@@ -15,7 +15,7 @@ import retrofit2.Retrofit
 
 private const val DIAGNOSTIC_TAG = "ApiJson"
 private val JSON_OFFSET = Regex("""\boffset\s+(\d+)""")
-private val JSON_PATH = Regex("""\bat path\s+(\$[A-Za-z0-9_.\[\]-]{1,160})""")
+private val JSON_PATH = Regex("""\bat path:?\s+(\$[A-Za-z0-9_.\[\]-]{1,160})""")
 
 internal data class JsonResponseMetadata(
     val stage: String,
