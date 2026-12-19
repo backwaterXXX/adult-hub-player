@@ -30,14 +30,7 @@ class VersionDiscoveryJson280Test {
 
     /** Exact 500-byte production response from GET /api/v1/version (backend 0.8.7). */
     private val productionResponse =
-        "{\"api_version\":\"1.0.0\",\"supported_versions\":[\"1.0.0\"],\"server_version\":\"0.8.7\"," +
-            "\"status\":\"ok\",\"capabilities\":{\"desktop_api\":true,\"tv_pairing\":true," +
-            "\"direct_play\":true,\"user_state\":true,\"similar_videos\":true,\"transcoding\":false," +
-            "\"video_phash\":true,\"playback_quality_metrics_version\":2},\"endpoints\":{" +
-            "\"auth\":\"/api/v1/auth\",\"catalog\":\"/api/v1/catalog\"," +
-            "\"channels\":\"/api/v1/catalog/channels\",\"playback\":\"/api/v1/playback\"," +
-            "\"user\":\"/api/v1/user\",\"artwork\":\"/api/v1/artwork\"," +
-            "\"video_phash\":\"/api/v1/video-phash\"}}"
+        """{"api_version":"1.0.0","supported_versions":["1.0.0"],"server_version":"0.8.7","status":"ok","capabilities":{"desktop_api":true,"tv_pairing":true,"direct_play":true,"user_state":true,"similar_videos":true,"transcoding":false,"video_phash":true,"playback_quality_metrics_version":2},"endpoints":{"auth":"/api/v1/auth","catalog":"/api/v1/catalog","channels":"/api/v1/catalog/channels","playback":"/api/v1/playback","user":"/api/v1/user","artwork":"/api/v1/artwork","video_phash":"/api/v1/video-phash"}}"""
 
     /** Identical configuration to AdultHubClientManager's private Json instance. */
     private val appJson = Json {
@@ -126,7 +119,7 @@ class VersionDiscoveryJson280Test {
         // Backward compatibility: older servers may send booleans or omit the field.
         val older = appJson.decodeFromString(
             VersionDiscoveryDto.serializer(),
-            "{\"server_version\":\"0.8.5\",\"capabilities\":{\"direct_play\":true},\"endpoints\":{}}",
+            """{"server_version":"0.8.5","capabilities":{"direct_play":true},"endpoints":{}}""",
         )
         assertEquals(1, playbackQualityMetricsVersionOf(older))
         assertEquals(null, older.intCapability("playback_quality_metrics_version"))
