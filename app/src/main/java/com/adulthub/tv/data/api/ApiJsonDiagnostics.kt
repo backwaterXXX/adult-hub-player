@@ -7,6 +7,7 @@ import java.lang.reflect.Type
 import kotlinx.serialization.SerializationException
 import okhttp3.Interceptor
 import okhttp3.MediaType
+import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
 import okio.BufferedSource
@@ -72,6 +73,24 @@ internal class JsonDiagnosticConverterFactory(
             }
         }
     }
+
+    override fun requestBodyConverter(
+        type: Type,
+        parameterAnnotations: Array<out Annotation>,
+        methodAnnotations: Array<out Annotation>,
+        retrofit: Retrofit
+    ): Converter<*, RequestBody>? = delegateFactory.requestBodyConverter(
+        type,
+        parameterAnnotations,
+        methodAnnotations,
+        retrofit
+    )
+
+    override fun stringConverter(
+        type: Type,
+        annotations: Array<out Annotation>,
+        retrofit: Retrofit
+    ): Converter<*, String>? = delegateFactory.stringConverter(type, annotations, retrofit)
 }
 
 internal fun safeEndpointTemplate(method: String, path: String): String {

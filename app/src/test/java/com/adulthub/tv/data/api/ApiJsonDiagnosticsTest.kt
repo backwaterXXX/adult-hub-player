@@ -1,11 +1,16 @@
 package com.adulthub.tv.data.api
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -129,5 +134,59 @@ class ApiJsonDiagnosticsTest {
         assertEquals("0.8.7", result.serverVersion)
         assertEquals(2, result.intCapability("playback_quality_metrics_version"))
         assertEquals(2, playbackQualityMetricsVersionOf(result))
+    }
+
+    @Test
+    fun `diagnostic converter forwards requestBodyConverter for AdultHubApi login body`() = runBlocking {
+        val json = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+            encodeDefaults = true
+        }
+        var capturedRequestBody = ""
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                capturedRequestBody = buf.readUtf8()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        """{"access_token":"tok","token_type":"Bearer","expires_in":900,"refresh_token":"ref","user":{"id":"u1","username":"alice"}}"""
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            }
+            .build()
+        val api = Retrofit.Builder()
+            .baseUrl("https://example.invalid/")
+            .client(fakeClient)
+            .addConverterFactory(
+                JsonDiagnosticConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            )
+            .build()
+            .create(AdultHubApi::class.java)
+
+        val response = api.login(
+            AuthLoginRequestDto(
+                username = "alice",
+                password = "secret",
+                deviceName = "Pixel",
+                deviceId = "dev-1"
+            )
+        )
+
+        val sent = json.decodeFromString<AuthLoginRequestDto>(capturedRequestBody)
+        assertEquals("alice", sent.username)
+        assertEquals("secret", sent.password)
+        assertEquals("Pixel", sent.deviceName)
+        assertEquals("dev-1", sent.deviceId)
+        assertEquals("tok", response.accessToken)
+        assertEquals("alice", response.user.username)
     }
 }
