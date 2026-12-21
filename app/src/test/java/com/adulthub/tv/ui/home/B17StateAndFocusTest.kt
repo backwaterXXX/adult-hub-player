@@ -134,17 +134,17 @@ class B17StateAndFocusTest {
             sections = listOf(
                 CatalogDiscoverSectionDto(
                     id = "continue_watching",
-                    title = "Kontynuuj",
+                    title = "Continue watching",
                     items = listOf(CatalogVideoItemDto(id = "v-cw", title = "CW"))
                 ),
                 CatalogDiscoverSectionDto(
                     id = "short_films",
-                    title = "Krótsze",
+                    title = "Shorter films",
                     items = listOf(CatalogVideoItemDto(id = "v-cw", title = "CW"))
                 ),
                 CatalogDiscoverSectionDto(
                     id = "long_films",
-                    title = "Dłuższe",
+                    title = "Longer films",
                     items = listOf(CatalogVideoItemDto(id = "v-long", title = "Long"))
                 )
             )
@@ -155,6 +155,7 @@ class B17StateAndFocusTest {
         val state = vm.uiState.value
         assertEquals(listOf("v-cw"), state.watchHistorySection.items.map { it.id })
         assertEquals(listOf("long_films"), state.discoverRows.map { it.categoryId })
+        assertEquals("Longer films", state.discoverRows[0].categoryName)
         assertEquals(listOf("v-long"), state.discoverRows[0].items.map { it.id })
     }
 
@@ -165,7 +166,7 @@ class B17StateAndFocusTest {
             sections = listOf(
                 CatalogDiscoverSectionDto(
                     id = "long_films",
-                    title = "Dłuższe",
+                    title = "Dłuższe filmy",
                     items = listOf(CatalogVideoItemDto(id = "v-long", title = "Long"))
                 )
             )
@@ -173,6 +174,7 @@ class B17StateAndFocusTest {
         val vm = buildHomeViewModel(Result.success(discover))
         advanceUntilIdle()
         assertEquals(1, vm.uiState.value.discoverRows.size)
+        assertEquals("Longer films", vm.uiState.value.discoverRows[0].categoryName)
 
         vm.resetForAccountChange()
         val cleared = vm.uiState.value

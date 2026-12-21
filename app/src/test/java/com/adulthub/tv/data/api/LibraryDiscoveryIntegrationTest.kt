@@ -13,11 +13,11 @@ class LibraryDiscoveryIntegrationTest {
             id = "telegram:-1001:1:2",
             title = "   ",
             durationSeconds = 2520,
-            reasons = listOf("Ten sam wykonawca", "To samo studio")
+            reasons = listOf("Same performer", "To samo studio")
         )
         val item = dto.toTvItem("https://hub.example")
         assertEquals("Video · 42m", item.title)
-        assertEquals(listOf("Ten sam wykonawca", "To samo studio"), item.reasons)
+        assertEquals(listOf("Same performer", "Same studio"), item.reasons)
 
         val shortDto = CatalogVideoItemDto(id = "v2", title = "", durationSeconds = 30)
         assertEquals("Library Video", shortDto.toTvItem().title)
@@ -31,14 +31,14 @@ class LibraryDiscoveryIntegrationTest {
               "sections": [
                 {
                   "id": "discover_new",
-                  "title": "Odkryj coś nowego",
+                  "title": "Discover something new",
                   "kind": "discover_new",
                   "items": [
                     {
                       "id": "v1",
                       "title": "Scene One",
                       "duration_seconds": 900,
-                      "reasons": ["Ten sam wykonawca"]
+                      "reasons": ["Same performer"]
                     }
                   ]
                 }
@@ -49,6 +49,6 @@ class LibraryDiscoveryIntegrationTest {
         assertEquals("2026121520-abc", parsed.seed)
         assertEquals(1, parsed.sections.size)
         assertEquals("discover_new", parsed.sections[0].id)
-        assertEquals(listOf("Ten sam wykonawca"), parsed.sections[0].items[0].reasons)
+        assertEquals(listOf("Same performer"), parsed.sections[0].items[0].reasons)
     }
 }

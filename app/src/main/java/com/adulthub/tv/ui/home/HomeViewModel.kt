@@ -313,7 +313,7 @@ class HomeViewModel(
                 "discover_new" -> discoverNew = mapped
 
                 else -> if (mapped.isNotEmpty()) {
-                    extraRows.add(HomeCategoryRow(sec.id, sec.title, mapped))
+                    extraRows.add(HomeCategoryRow(sec.id, englishDiscoveryTitle(sec.id, sec.kind, sec.title), mapped))
                 }
             }
         }
@@ -327,6 +327,14 @@ class HomeViewModel(
                 extraRows = extraRows
             )
         }
+    }
+
+    private fun englishDiscoveryTitle(id: String, kind: String, serverTitle: String): String = when (kind.ifBlank { id }) {
+        "from_library" -> "From your library"
+        "favorites" -> "Return to favorites"
+        "short_films" -> "Shorter films"
+        "long_films" -> "Longer films"
+        else -> serverTitle
     }
 
     private fun mergeDiscoverState(
