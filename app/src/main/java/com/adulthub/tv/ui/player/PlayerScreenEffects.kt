@@ -195,7 +195,7 @@ private fun PlayerPlaybackStartEffect(
             streamUrl = info.streamUrl,
             startPositionMs = state.startPositionMs,
             title = info.title,
-            headers = info.headers,
+            headers = info.headers + mapOf("X-Playback-Session-Id" to state.qualitySessionId),
             itemId = state.item.id
         )
 

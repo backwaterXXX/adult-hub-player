@@ -482,7 +482,7 @@ fun PlayerScreen(
                                     streamUrl = freshUrl,
                                     startPositionMs = playerManager.currentPositionMs.value,
                                     title = ready.playbackInfo.title,
-                                    headers = ready.playbackInfo.headers,
+                                    headers = ready.playbackInfo.headers + mapOf("X-Playback-Session-Id" to ready.qualitySessionId),
                                     itemId = ready.item.id
                                 )
                             } else {

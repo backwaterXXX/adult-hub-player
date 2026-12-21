@@ -53,13 +53,21 @@ data class PlaybackTechnicalInfo(
     val seekResumeCount: Int = 0,
     val seekInstantCount: Int = 0,
     val qualityLabel: String = "Unknown",
-    val downloadRate: String = "Unknown"
+    val downloadRate: String = "Unknown",
+    val videoId: String? = null,
+    val playbackDurationMs: Long? = null,
+    val errorCategory: String? = null,
+    val bufferProfile: String? = null,
+    val bitrateBps: Int? = null
 )
 
 internal class PlaybackMetricsTracker(
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     var preparingStartedAt: Long? = null
+    var sessionStartedAtMs: Long? = null
+    var lastErrorCategory: String? = null
+    var activeBufferProfileId: String? = null
     var readyLoggedForCurrentMedia = false
     var videoDecoderName: String? = null
     var audioDecoderName: String? = null
@@ -123,7 +131,13 @@ internal class PlaybackMetricsTracker(
         downloadRateSampleAtMs = 0L
         lastDownloadRateBps = null
         preparingStartedAt = nowMs()
+        if (sessionStartedAtMs == null) sessionStartedAtMs = preparingStartedAt
+        lastErrorCategory = null
         readyLoggedForCurrentMedia = false
+    }
+
+    fun onError(error: PlaybackException) {
+        lastErrorCategory = classifyPlaybackError(error)
     }
 
     fun onBuffering() {
@@ -365,9 +379,33 @@ internal class PlaybackMetricsTracker(
             seekResumeCount = seekResumeCount,
             seekInstantCount = seekInstantCount,
             qualityLabel = variant?.let(::formatQualityDescriptor) ?: "Unknown",
-            downloadRate = formatBitrate(sampleDownloadRateBps()) ?: "Unknown"
+            downloadRate = formatBitrate(sampleDownloadRateBps()) ?: "Unknown",
+            videoId = playbackInfo.itemId.takeIf { it.isNotBlank() },
+            playbackDurationMs = sessionStartedAtMs?.let { (nowMs() - it).coerceIn(0L, 86_400_000L) },
+            errorCategory = lastErrorCategory,
+            bufferProfile = activeBufferProfileId,
+            bitrateBps = contentBitrate?.coerceIn(1L, 500_000_000L)?.toInt()
         )
     }
+}
+
+internal fun classifyPlaybackError(error: PlaybackException): String = when (error.errorCode) {
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FAILED,
+    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+    PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> "decoder"
+
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "http"
+
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+    PlaybackException.ERROR_CODE_TIMEOUT -> "network"
+
+    else -> "unknown"
 }
 
 internal data class PlaybackMetricsSnapshot(
@@ -400,7 +438,13 @@ internal fun buildPlaybackQualityV1(
     seekResumeAvgMs = metrics.seekResumeAvgMs?.coerceIn(0L, 3_600_000L)?.toInt(),
     seekInstantCount = metrics.seekInstantCount.coerceAtLeast(0),
     droppedFrames = metrics.droppedFrames.coerceAtLeast(0),
-    retryCount = metrics.retryCount.coerceIn(0, 1_000)
+    retryCount = metrics.retryCount.coerceIn(0, 1_000),
+    clientPlatform = "android_tv",
+    videoId = metrics.videoId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
+    playbackDurationMs = metrics.playbackDurationMs?.coerceIn(0L, 86_400_000L),
+    errorCategory = metrics.errorCategory,
+    bufferProfile = metrics.bufferProfile?.trim()?.takeIf { it.isNotBlank() }?.take(32),
+    bitrateBps = metrics.bitrateBps?.coerceIn(0, 500_000_000)
 )
 
 /**
@@ -436,7 +480,13 @@ internal fun buildPlaybackQualityV2(
         },
         seekInstantCount = if (started) metrics.seekInstantCount.coerceAtLeast(0) else null,
         droppedFrames = if (metrics.droppedFramesMeasured) metrics.droppedFrames.coerceAtLeast(0) else null,
-        retryCount = metrics.retryCount.coerceIn(0, 1_000)
+        retryCount = metrics.retryCount.coerceIn(0, 1_000),
+        clientPlatform = "android_tv",
+        videoId = metrics.videoId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
+        playbackDurationMs = metrics.playbackDurationMs?.coerceIn(0L, 86_400_000L),
+        errorCategory = metrics.errorCategory,
+        bufferProfile = metrics.bufferProfile?.trim()?.takeIf { it.isNotBlank() }?.take(32),
+        bitrateBps = metrics.bitrateBps?.coerceIn(0, 500_000_000)
     )
 }
 

@@ -235,6 +235,7 @@ data class PlaybackDescriptorDto(
     @SerialName("sources") val sources: List<PlaybackSourceDto> = emptyList()
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PlaybackQualityReportDto(
     @SerialName("session_id") val sessionId: String,
@@ -246,7 +247,19 @@ data class PlaybackQualityReportDto(
     @SerialName("seek_resume_avg_ms") val seekResumeAvgMs: Int? = null,
     @SerialName("seek_instant_count") val seekInstantCount: Int = 0,
     @SerialName("dropped_frames") val droppedFrames: Int = 0,
-    @SerialName("retry_count") val retryCount: Int = 0
+    @SerialName("retry_count") val retryCount: Int = 0,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("client_platform") val clientPlatform: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("video_id") val videoId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("playback_duration_ms") val playbackDurationMs: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("error_category") val errorCategory: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("buffer_profile") val bufferProfile: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("bitrate_bps") val bitrateBps: Int? = null
 )
 
 /**
@@ -276,7 +289,19 @@ data class PlaybackQualityReportV2Dto(
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("dropped_frames") val droppedFrames: Int? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
-    @SerialName("retry_count") val retryCount: Int? = null
+    @SerialName("retry_count") val retryCount: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("client_platform") val clientPlatform: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("video_id") val videoId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("playback_duration_ms") val playbackDurationMs: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("error_category") val errorCategory: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("buffer_profile") val bufferProfile: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("bitrate_bps") val bitrateBps: Int? = null
 )
 
 @Serializable

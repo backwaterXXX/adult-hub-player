@@ -257,6 +257,7 @@ class PlayerManager(
 
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "ExoPlayer error: ${error.errorCodeName} (${error.errorCode})")
+            metrics.onError(error)
             val qualitySwitch = pendingQualitySwitch
             if (qualitySwitch != null && qualitySwitch.phase == QualitySwitchPhase.CANDIDATE) {
                 // Preparation failures arrive asynchronously through this listener. Keep
@@ -277,6 +278,7 @@ class PlayerManager(
     }
 
     init {
+        metrics.activeBufferProfileId = bufferProfile.name.lowercase()
         // No decoder extension (e.g. media3-decoder-ffmpeg) is bundled, so hardware-to-
         // software fallback relies on setEnableDecoderFallback plus the platform c2.*
         // software codecs; an extension renderer mode without an extension is a no-op.

@@ -192,4 +192,46 @@ class PlaybackMetricsTest {
         assertEquals(1, playbackQualityMetricsVersionOf(older))
         assertEquals(null, older.booleanCapability("video_phash"))
     }
+
+    @Test
+    fun `stage4 diagnostic fields serialize cleanly when present and classify errors`() {
+        val info = technicalInfo(
+            hasRenderedFirstFrame = true,
+            firstFrameMs = 420L,
+            droppedFrames = 1,
+            droppedFramesMeasured = true
+        ).copy(
+            videoId = "vid-stage4",
+            playbackDurationMs = 90_000L,
+            errorCategory = classifyPlaybackError(
+                androidx.media3.common.PlaybackException(
+                    "decode failed",
+                    null,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED
+                )
+            ),
+            bufferProfile = "tv",
+            bitrateBps = 6_400_000
+        )
+        val v2 = buildPlaybackQualityV2("session-stage4", info)
+        val json = Json { ignoreUnknownKeys = true }
+        val encoded = json.encodeToString(v2)
+        assertTrue(encoded.contains(""""client_platform":"android_tv""""))
+        assertTrue(encoded.contains(""""video_id":"vid-stage4""""))
+        assertTrue(encoded.contains(""""playback_duration_ms":90000"""))
+        assertTrue(encoded.contains(""""error_category":"decoder""""))
+        assertTrue(encoded.contains(""""buffer_profile":"tv""""))
+        assertTrue(encoded.contains(""""bitrate_bps":6400000"""))
+
+        assertEquals(
+            "network",
+            classifyPlaybackError(
+                androidx.media3.common.PlaybackException(
+                    "timeout",
+                    null,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                )
+            )
+        )
+    }
 }
