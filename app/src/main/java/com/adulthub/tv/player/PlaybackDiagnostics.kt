@@ -9,6 +9,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.R
 import com.adulthub.tv.data.api.PlaybackQualityReportDto
 import com.adulthub.tv.data.api.PlaybackQualityReportV2Dto
@@ -131,7 +132,7 @@ internal class PlaybackMetricsTracker(
         downloadRateSampleAtMs = 0L
         lastDownloadRateBps = null
         preparingStartedAt = nowMs()
-        if (sessionStartedAtMs == null) sessionStartedAtMs = preparingStartedAt
+        sessionStartedAtMs = preparingStartedAt
         lastErrorCategory = null
         readyLoggedForCurrentMedia = false
     }
@@ -439,7 +440,7 @@ internal fun buildPlaybackQualityV1(
     seekInstantCount = metrics.seekInstantCount.coerceAtLeast(0),
     droppedFrames = metrics.droppedFrames.coerceAtLeast(0),
     retryCount = metrics.retryCount.coerceIn(0, 1_000),
-    clientPlatform = "android_tv",
+    clientPlatform = BuildConfig.CLIENT_PLATFORM,
     videoId = metrics.videoId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
     playbackDurationMs = metrics.playbackDurationMs?.coerceIn(0L, 86_400_000L),
     errorCategory = metrics.errorCategory,
@@ -481,7 +482,7 @@ internal fun buildPlaybackQualityV2(
         seekInstantCount = if (started) metrics.seekInstantCount.coerceAtLeast(0) else null,
         droppedFrames = if (metrics.droppedFramesMeasured) metrics.droppedFrames.coerceAtLeast(0) else null,
         retryCount = metrics.retryCount.coerceIn(0, 1_000),
-        clientPlatform = "android_tv",
+        clientPlatform = BuildConfig.CLIENT_PLATFORM,
         videoId = metrics.videoId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
         playbackDurationMs = metrics.playbackDurationMs?.coerceIn(0L, 86_400_000L),
         errorCategory = metrics.errorCategory,

@@ -45,6 +45,8 @@ android {
             applicationId = "com.adulthub.tv"
             buildConfigField("String", "CLIENT_NAME", "\"Adult Hub TV\"")
             buildConfigField("String", "DEVICE_NAME", "\"Android TV\"")
+            // Backend accepts client_platform only as web|desktop|android_tv|android|unknown.
+            buildConfigField("String", "CLIENT_PLATFORM", "\"android_tv\"")
             buildConfigField("String", "UPDATE_MANIFEST_ASSET", "\"stable.json\"")
         }
         create("mobile") {
@@ -52,6 +54,7 @@ android {
             applicationId = "com.adulthub.mobile"
             buildConfigField("String", "CLIENT_NAME", "\"Adult Hub Mobile\"")
             buildConfigField("String", "DEVICE_NAME", "\"Android Mobile\"")
+            buildConfigField("String", "CLIENT_PLATFORM", "\"android\"")
             buildConfigField("String", "UPDATE_MANIFEST_ASSET", "\"stable-mobile.json\"")
         }
     }
