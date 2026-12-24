@@ -2,6 +2,7 @@ package com.adulthub.tv.player
 
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.data.api.VersionDiscoveryDto
 import com.adulthub.tv.data.api.booleanCapability
 import com.adulthub.tv.data.api.playbackQualityMetricsVersionOf
@@ -194,6 +195,20 @@ class PlaybackMetricsTest {
     }
 
     @Test
+    fun `a new attempt restarts the measured session clock`() {
+        var clock = 0L
+        val tracker = PlaybackMetricsTracker { clock }
+        tracker.resetForAttempt()
+        assertEquals(0L, tracker.sessionStartedAtMs ?: -1L)
+
+        // A retry or the next film inside the same player visit must not inherit the
+        // first start: it inflates playback_duration_ms and deflates stalls per hour.
+        clock = 60_000L
+        tracker.resetForAttempt()
+        assertEquals(60_000L, tracker.sessionStartedAtMs ?: -1L)
+    }
+
+    @Test
     fun `stage4 diagnostic fields serialize cleanly when present and classify errors`() {
         val info = technicalInfo(
             hasRenderedFirstFrame = true,
@@ -210,17 +225,24 @@ class PlaybackMetricsTest {
                     androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED
                 )
             ),
-            bufferProfile = "tv",
+            bufferProfile = "fast_start",
             bitrateBps = 6_400_000
         )
         val v2 = buildPlaybackQualityV2("session-stage4", info)
         val json = Json { ignoreUnknownKeys = true }
         val encoded = json.encodeToString(v2)
-        assertTrue(encoded.contains(""""client_platform":"android_tv""""))
+        assertTrue(
+            "each flavour must report its own platform: $encoded",
+            encoded.contains(""""client_platform":"${BuildConfig.CLIENT_PLATFORM}"""")
+        )
+        assertTrue(
+            "backend rejects client_platform outside web|desktop|android_tv|android|unknown",
+            BuildConfig.CLIENT_PLATFORM in setOf("android_tv", "android")
+        )
         assertTrue(encoded.contains(""""video_id":"vid-stage4""""))
         assertTrue(encoded.contains(""""playback_duration_ms":90000"""))
         assertTrue(encoded.contains(""""error_category":"decoder""""))
-        assertTrue(encoded.contains(""""buffer_profile":"tv""""))
+        assertTrue(encoded.contains(""""buffer_profile":"fast_start""""))
         assertTrue(encoded.contains(""""bitrate_bps":6400000"""))
 
         assertEquals(
