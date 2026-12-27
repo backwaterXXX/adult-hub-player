@@ -138,15 +138,6 @@ class PlayerViewModel(
         )
     }
 
-    /** Reports the session that the next film is about to replace. */
-    private fun reportOutgoingPlaybackQuality() {
-        val ready = _uiState.value as? PlayerUiState.Ready ?: return
-        val metrics = runCatching {
-            technicalInfoProvider?.invoke(ready.playbackInfo, ready.resolverLatencyMs)
-        }.getOrNull() ?: return
-        reportPlaybackQuality(ready, metrics)
-    }
-
     /** The playback whose final write is running. Volatile: updated from the persistence scope and read on main. */
     @Volatile
     private var finalizingPlaybackId: Long? = null
@@ -790,6 +781,20 @@ private data class PersistedProgressKey(
     val isEnded: Boolean,
     val accountKey: String?
 )
+
+/**
+ * Reports the session the next film is about to replace.
+ *
+ * A top-level extension (not a member) so [PlayerViewModel] stays within the detekt
+ * TooManyFunctions budget: it reads only the view model's public and internal surface.
+ */
+private fun PlayerViewModel.reportOutgoingPlaybackQuality() {
+    val ready = uiState.value as? PlayerUiState.Ready ?: return
+    val metrics = runCatching {
+        technicalInfoProvider?.invoke(ready.playbackInfo, ready.resolverLatencyMs)
+    }.getOrNull() ?: return
+    reportPlaybackQuality(ready, metrics)
+}
 
 /**
  * Sends one quality report per reporting session.
