@@ -120,6 +120,7 @@ class PlayerViewModel(
     private var playbackOwner: SessionOwner? = null
     private var playbackSessionIdentity: SessionIdentity? = null
     private val playbackQualityReporter = PlaybackQualityReporter(playbackRepository)
+
     /**
      * Reads the live metrics of the player the screen owns.
      *

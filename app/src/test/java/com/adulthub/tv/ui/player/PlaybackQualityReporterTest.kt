@@ -28,8 +28,7 @@ class PlaybackQualityReporterTest {
     private val dispatcher = StandardTestDispatcher()
     private val scope = CoroutineScope(dispatcher)
 
-    private class RecordingQualityRepository :
-        PlaybackRepository(mockk(relaxed = true), mockk(relaxed = true)) {
+    private class RecordingQualityRepository : PlaybackRepository(mockk(relaxed = true), mockk(relaxed = true)) {
         val v1Reports = mutableListOf<PlaybackQualityReportDto>()
         val v2Reports = mutableListOf<PlaybackQualityReportV2Dto>()
         var version = 1
