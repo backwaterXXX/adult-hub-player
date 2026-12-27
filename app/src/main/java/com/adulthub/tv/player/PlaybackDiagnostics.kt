@@ -25,6 +25,15 @@ private const val DIAG_TAG = "PlayerManager"
 private const val MIN_TRUSTWORTHY_FILE_SIZE_BYTES = 1024L * 1024L
 internal const val SEEK_BUFFER_CORRELATION_WINDOW_MS = 3_000L
 
+/**
+ * Upper bound for one credited stretch of watching.
+ *
+ * Watched time is credited between position ticks (PlayerManager.POSITION_POLL_INTERVAL_MS),
+ * so a stretch longer than two ticks cannot be evidence of a moving picture - it means the
+ * poll did not run (screen off, task killed, player paused between callbacks).
+ */
+internal const val MAX_CREDITED_WATCH_INTERVAL_MS = 2_000L
+
 data class PlaybackTechnicalInfo(
     val playMethod: String,
     val resolution: String,
@@ -56,6 +65,11 @@ data class PlaybackTechnicalInfo(
     val qualityLabel: String = "Unknown",
     val downloadRate: String = "Unknown",
     val videoId: String? = null,
+    /**
+     * Seconds the viewer actually watched: a playing picture, excluding the wait for the
+     * first frame, every user pause, every seek and every buffering stretch. This is the
+     * `playback_duration_ms` denominator the backend uses for stalls per hour.
+     */
     val playbackDurationMs: Long? = null,
     val errorCategory: String? = null,
     val bufferProfile: String? = null,
@@ -66,7 +80,6 @@ internal class PlaybackMetricsTracker(
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     var preparingStartedAt: Long? = null
-    var sessionStartedAtMs: Long? = null
     var lastErrorCategory: String? = null
     var activeBufferProfileId: String? = null
     var readyLoggedForCurrentMedia = false
@@ -93,6 +106,19 @@ internal class PlaybackMetricsTracker(
     private var lastSeekResumeMs: Long? = null
     private var seekInstantCount = 0
 
+    // Watched time: disjoint stretches between position ticks during which the player
+    // really had a moving picture. Nothing is derived from the wall clock, so a pause,
+    // a seek wait or a buffering stretch cannot inflate the stalls-per-hour denominator.
+    private var totalWatchedMs = 0L
+    private var watchingSinceMs: Long? = null
+    private var watchTicksObserved = 0
+
+    // Mirrors Player.playWhenReady. A stall that starts while the viewer is paused was
+    // never seen, and a seek made while paused never resumed a picture. The intent belongs
+    // to the player, not to one attempt, so resetForAttempt leaves it alone: onPlayWhenReadyChanged
+    // reports every change, including the one a new attempt makes when it resumes.
+    @Volatile private var viewerWantsPlayback = true
+
     @Volatile var streamFileSizeBytes: Long? = null
 
     @Volatile var streamContentType: String? = null
@@ -111,7 +137,9 @@ internal class PlaybackMetricsTracker(
         audioDecoderName = null
         // Playback statistics always describe the current attempt. Automatic retries therefore
         // restart the counters as well, otherwise several attempts are reported as one session
-        // and the buffering of a retry is counted as a rebuffer of the previous attempt.
+        // and the buffering of a retry is counted as a rebuffer of the previous attempt. The
+        // watched-time clock restarts with them so that the stalls-per-hour numerator and
+        // denominator always describe the same window.
         totalDroppedFrames = 0
         droppedFramesMeasured = false
         firstFrameMs = null
@@ -127,12 +155,14 @@ internal class PlaybackMetricsTracker(
         totalSeekResumeMs = 0L
         lastSeekResumeMs = null
         seekInstantCount = 0
+        totalWatchedMs = 0L
+        watchingSinceMs = null
+        watchTicksObserved = 0
         totalBytesTransferred.set(0L)
         downloadRateSampleBytes = 0L
         downloadRateSampleAtMs = 0L
         lastDownloadRateBps = null
         preparingStartedAt = nowMs()
-        sessionStartedAtMs = preparingStartedAt
         lastErrorCategory = null
         readyLoggedForCurrentMedia = false
     }
@@ -151,10 +181,78 @@ internal class PlaybackMetricsTracker(
             pendingSeekAtMs = null
             return
         }
-        if (hasRenderedFirstFrame && bufferingStartedAtMs == null) {
+        if (hasRenderedFirstFrame && viewerWantsPlayback && bufferingStartedAtMs == null) {
             bufferingStartedAtMs = now
             rebufferCount++
         }
+    }
+
+    /**
+     * Credits watched time from the position poll of the player.
+     *
+     * Only a tick that found the player READY and playing earns credit, and only for the gap
+     * since the previous tick. A longer gap than [MAX_CREDITED_WATCH_INTERVAL_MS] is dropped
+     * rather than guessed at: it proves the poll was not running, so nothing can claim a
+     * picture was moving through it.
+     */
+    fun trackWatchTick(now: Long, watching: Boolean) {
+        watchTicksObserved += 1
+        if (!watching) {
+            closeWatchingWindow(now)
+            return
+        }
+        creditWatched(now)
+        watchingSinceMs = now
+    }
+
+    /**
+     * Reports the viewer pressing play or pause.
+     *
+     * Pausing closes the watched stretch, settles a buffering stretch that had already been
+     * counted, and abandons a pending seek measurement: a seek made while paused resumes no
+     * picture, so neither its latency nor an "instant" verdict may be recorded.
+     */
+    fun onViewerWantsPlayback(wants: Boolean) {
+        if (wants == viewerWantsPlayback) return
+        viewerWantsPlayback = wants
+        if (wants) return
+        val now = nowMs()
+        closeWatchingWindow(now)
+        bufferingStartedAtMs?.let { startedAt ->
+            totalRebufferDurationMs += (now - startedAt).coerceAtLeast(0L)
+            bufferingStartedAtMs = null
+        }
+        pendingSeekAtMs = null
+        pendingSeekResumeAtMs = null
+        seekBufferingStartedAtMs = null
+    }
+
+    /** Closes the open watched stretch, for a path that stops polling without a callback. */
+    fun finishWatching() {
+        closeWatchingWindow(nowMs())
+    }
+
+    private fun creditWatched(now: Long) {
+        val since = watchingSinceMs ?: return
+        val gap = now - since
+        if (gap in 1L..MAX_CREDITED_WATCH_INTERVAL_MS) totalWatchedMs += gap
+    }
+
+    private fun closeWatchingWindow(now: Long) {
+        creditWatched(now)
+        watchingSinceMs = null
+    }
+
+    /**
+     * Watched seconds of the current attempt, or null when the poll never ran.
+     *
+     * Null keeps the key out of the report, so the backend stores NULL instead of a zero
+     * that would read as "watched nothing" rather than "was not measured".
+     */
+    fun watchedDurationMs(now: Long = nowMs()): Long? {
+        if (watchTicksObserved == 0 && watchingSinceMs == null) return null
+        val open = watchingSinceMs?.let { if (now - it in 1L..MAX_CREDITED_WATCH_INTERVAL_MS) now - it else 0L } ?: 0L
+        return (totalWatchedMs + open).coerceAtMost(86_400_000L)
     }
 
     fun onDroppedFrames(droppedFrames: Int) {
@@ -167,8 +265,10 @@ internal class PlaybackMetricsTracker(
         if (pendingSeekAtMs == null) return
         pendingSeekAtMs = null
         // The settle window elapsed without a BUFFERING event. This seek used
-        // data already in the back buffer and can now be counted as instant.
-        countInstantSeekResume()
+        // data already in the back buffer and can now be counted as instant -
+        // but only for a viewer who was playing. A paused seek moved no picture,
+        // so its measurement is abandoned instead of being credited later.
+        if (viewerWantsPlayback) countInstantSeekResume() else pendingSeekResumeAtMs = null
     }
 
     fun onSeekDiscontinuity() {
@@ -221,14 +321,20 @@ internal class PlaybackMetricsTracker(
             // Only a seek-correlated buffering proves the seek refetched data;
             // the READY that closes it is the moment playback resumed.
             pendingSeekResumeAtMs?.let { seekAt ->
-                lastSeekResumeMs = (now - seekAt).coerceAtLeast(0L)
-                seekResumeCount++
-                totalSeekResumeMs += lastSeekResumeMs ?: 0L
-                val avgMs = totalSeekResumeMs / seekResumeCount
-                Log.i(
-                    DIAG_TAG,
-                    "seek_resume_ms=$lastSeekResumeMs avg_ms=$avgMs buffered_total=$seekResumeCount instant_total=$seekInstantCount"
-                )
+                // "Resumed" is only true for a viewer who wanted to play. A seek made while
+                // paused loaded data without ever showing a moving picture.
+                if (viewerWantsPlayback) {
+                    lastSeekResumeMs = (now - seekAt).coerceAtLeast(0L)
+                    seekResumeCount++
+                    totalSeekResumeMs += lastSeekResumeMs ?: 0L
+                    val avgMs = totalSeekResumeMs / seekResumeCount
+                    Log.i(
+                        DIAG_TAG,
+                        "seek_resume_ms=$lastSeekResumeMs avg_ms=$avgMs buffered_total=$seekResumeCount instant_total=$seekInstantCount"
+                    )
+                } else {
+                    Log.i(DIAG_TAG, "seek_resume_skipped_paused=true")
+                }
                 pendingSeekResumeAtMs = null
             }
         }
@@ -382,7 +488,7 @@ internal class PlaybackMetricsTracker(
             qualityLabel = variant?.let(::formatQualityDescriptor) ?: "Unknown",
             downloadRate = formatBitrate(sampleDownloadRateBps()) ?: "Unknown",
             videoId = playbackInfo.itemId.takeIf { it.isNotBlank() },
-            playbackDurationMs = sessionStartedAtMs?.let { (nowMs() - it).coerceIn(0L, 86_400_000L) },
+            playbackDurationMs = watchedDurationMs(),
             errorCategory = lastErrorCategory,
             bufferProfile = activeBufferProfileId,
             bitrateBps = contentBitrate?.coerceIn(1L, 500_000_000L)?.toInt()

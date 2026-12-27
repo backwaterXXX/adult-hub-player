@@ -98,6 +98,14 @@ internal fun PlayerPlaybackEffects(
             phashItem?.let { adultHubVideoId(it) }?.let { phashCoordinator.stopObservation(it) }
         }
     }
+    // The view model must not hold the player, so it reads the metrics of the session it is
+    // about to replace through this seam. Cleared on dispose: a released player has none.
+    DisposableEffect(playerManager, viewModel) {
+        viewModel.technicalInfoProvider = { info, latency ->
+            playerManager.getTechnicalInfo(info, latency)
+        }
+        onDispose { viewModel.technicalInfoProvider = null }
+    }
     // Connect PlayerManager callbacks to ViewModel and PlaybackReporter
     LaunchedEffect(playerManager) {
         // A runtime error often means that the stream address expired. The retry
