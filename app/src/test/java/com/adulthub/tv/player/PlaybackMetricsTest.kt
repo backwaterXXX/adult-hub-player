@@ -195,17 +195,212 @@ class PlaybackMetricsTest {
     }
 
     @Test
-    fun `a new attempt restarts the measured session clock`() {
+    fun `a new attempt cannot inherit the watched time of the previous one`() {
         var clock = 0L
         val tracker = PlaybackMetricsTracker { clock }
         tracker.resetForAttempt()
-        assertEquals(0L, tracker.sessionStartedAtMs ?: -1L)
+        clock = 1_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 3_000L
+        tracker.trackWatchTick(clock, watching = true)
+        assertEquals(2_000L, tracker.watchedDurationMs(clock))
 
         // A retry or the next film inside the same player visit must not inherit the
         // first start: it inflates playback_duration_ms and deflates stalls per hour.
         clock = 60_000L
         tracker.resetForAttempt()
-        assertEquals(60_000L, tracker.sessionStartedAtMs ?: -1L)
+        // Nothing was polled in the new attempt yet, so nothing may be claimed.
+        assertNull(tracker.watchedDurationMs(clock))
+
+        clock = 61_000L
+        tracker.trackWatchTick(clock, watching = true)
+        assertEquals(0L, tracker.watchedDurationMs(clock))
+    }
+
+    @Test
+    fun `a new attempt starts paused when the viewer was paused`() {
+        var clock = 0L
+        val tracker = PlaybackMetricsTracker { clock }
+        tracker.resetForAttempt()
+        clock = 1_000L
+        tracker.onRenderedFirstFrame()
+        clock = 2_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 3_000L
+        tracker.trackWatchTick(clock, watching = true)
+        tracker.onViewerWantsPlayback(false)
+
+        // The automatic retry of a paused stream must not assume that the viewer
+        // wants to watch: playWhenReady is the player's state, not the attempt's.
+        clock = 4_000L
+        tracker.resetForAttempt()
+        clock = 5_000L
+        tracker.trackWatchTick(clock, watching = false)
+        tracker.onRenderedFirstFrame()
+        clock = 6_000L
+        tracker.onBuffering()
+        tracker.finishBufferingMeasurement()
+        val paused = tracker.snapshot()
+        assertEquals(0L, tracker.watchedDurationMs(clock))
+        assertEquals(0, paused.rebufferCount)
+
+        clock = 7_000L
+        tracker.onViewerWantsPlayback(true)
+        clock = 8_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 9_000L
+        tracker.trackWatchTick(clock, watching = true)
+        assertEquals(1_000L, tracker.watchedDurationMs(clock))
+    }
+
+    @Test
+    fun `watched time credits only a tick that found a playing picture`() {
+        var clock = 0L
+        val tracker = PlaybackMetricsTracker { clock }
+        tracker.resetForAttempt()
+
+        // The load before the first frame is not watching, but it is a measurement.
+        clock = 1_000L
+        tracker.trackWatchTick(clock, watching = false)
+        clock = 2_000L
+        tracker.trackWatchTick(clock, watching = false)
+        assertEquals(0L, tracker.watchedDurationMs(clock))
+
+        // The first playing tick only anchors; credit comes from the gaps between ticks.
+        clock = 3_000L
+        tracker.trackWatchTick(clock, watching = true)
+        assertEquals(0L, tracker.watchedDurationMs(clock))
+        clock = 4_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 5_000L
+        tracker.trackWatchTick(clock, watching = true)
+        assertEquals(2_000L, tracker.watchedDurationMs(clock))
+    }
+
+    @Test
+    fun `a paused viewer neither watches nor stalls`() {
+        var clock = 0L
+        val tracker = PlaybackMetricsTracker { clock }
+        tracker.resetForAttempt()
+        clock = 1_000L
+        tracker.onRenderedFirstFrame()
+
+        clock = 2_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 3_000L
+        tracker.trackWatchTick(clock, watching = true)
+        assertEquals(1_000L, tracker.watchedDurationMs(clock))
+
+        tracker.onViewerWantsPlayback(false)
+        clock = 93_000L
+        tracker.onBuffering()
+        tracker.finishBufferingMeasurement()
+        var snapshot = tracker.snapshot()
+        assertEquals(0, snapshot.rebufferCount)
+        assertEquals(0L, snapshot.rebufferDurationMs)
+        assertEquals(1_000L, tracker.watchedDurationMs(clock))
+
+        // A seek made while paused moved no picture, so it is neither a resume
+        // latency nor an instant seek.
+        clock = 94_000L
+        tracker.onSeekDiscontinuity()
+        clock = 94_500L
+        tracker.onBuffering()
+        clock = 95_000L
+        tracker.finishBufferingMeasurement()
+        snapshot = tracker.snapshot()
+        assertEquals(0, snapshot.seekResumeCount)
+        assertEquals(0, snapshot.seekInstantCount)
+        assertNull(snapshot.seekResumeAvgMs)
+
+        // Resuming starts a new window; the 90 paused seconds are never added back.
+        tracker.onViewerWantsPlayback(true)
+        clock = 96_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 97_000L
+        tracker.trackWatchTick(clock, watching = true)
+        assertEquals(2_000L, tracker.watchedDurationMs(clock))
+    }
+
+    @Test
+    fun `a stall that outlives the pause is credited only while the viewer watched`() {
+        var clock = 0L
+        val tracker = PlaybackMetricsTracker { clock }
+        tracker.resetForAttempt()
+        clock = 1_000L
+        tracker.onRenderedFirstFrame()
+
+        clock = 2_000L
+        tracker.onBuffering()
+        clock = 5_000L
+        tracker.onViewerWantsPlayback(false)
+        val snapshot = tracker.snapshot()
+        assertEquals(1, snapshot.rebufferCount)
+        assertEquals(3_000L, snapshot.rebufferDurationMs)
+    }
+
+    @Test
+    fun `a gap the poll never ran through is not credited`() {
+        var clock = 0L
+        val tracker = PlaybackMetricsTracker { clock }
+        tracker.resetForAttempt()
+        clock = 10_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 11_000L
+        tracker.trackWatchTick(clock, watching = true)
+
+        // The TV slept: no tick for 80 s, then the poll ran again.
+        clock = 91_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 92_000L
+        tracker.trackWatchTick(clock, watching = true)
+        assertEquals(2_000L, tracker.watchedDurationMs(clock))
+    }
+
+    @Test
+    fun `reading the watched time never consumes it`() {
+        var clock = 0L
+        val tracker = PlaybackMetricsTracker { clock }
+        tracker.resetForAttempt()
+        clock = 1_000L
+        tracker.trackWatchTick(clock, watching = true)
+        clock = 2_000L
+        tracker.trackWatchTick(clock, watching = true)
+
+        val first = tracker.watchedDurationMs(clock)
+        val second = tracker.watchedDurationMs(clock)
+        val hud = tracker.snapshot()
+        assertEquals(1_000L, first)
+        assertEquals(first, second)
+        assertEquals(hud.rebufferCount, tracker.snapshot().rebufferCount)
+
+        // A HUD refresh must not close an open stall nor move its end.
+        tracker.onRenderedFirstFrame()
+        clock = 3_000L
+        tracker.onBuffering()
+        clock = 4_000L
+        tracker.snapshot()
+        tracker.watchedDurationMs(clock)
+        val snapshot = tracker.snapshot()
+        assertEquals(1, snapshot.rebufferCount)
+        assertEquals(1_000L, snapshot.rebufferDurationMs)
+    }
+
+    @Test
+    fun `an unwatched session sends no duration key and a long one is clamped`() {
+        val json = Json { encodeDefaults = true }
+        val unwatched = technicalInfo(hasRenderedFirstFrame = true, firstFrameMs = 850L)
+        assertNull(unwatched.playbackDurationMs)
+        assertFalse(json.encodeToString(buildPlaybackQualityV1("session-tv-null", unwatched)).contains("playback_duration_ms"))
+        assertFalse(json.encodeToString(buildPlaybackQualityV2("session-tv-null", unwatched)).contains("playback_duration_ms"))
+
+        val watched = unwatched.copy(playbackDurationMs = 456_645L)
+        assertTrue(json.encodeToString(buildPlaybackQualityV1("session-tv-w", watched)).contains("\"playback_duration_ms\":456645"))
+
+        // Out of range would make the backend reject the whole session, not one digit.
+        val overstated = unwatched.copy(playbackDurationMs = 999_999_999_999L)
+        assertEquals(86_400_000L, buildPlaybackQualityV1("session-tv-max", overstated).playbackDurationMs)
+        assertEquals(86_400_000L, buildPlaybackQualityV2("session-tv-max", overstated).playbackDurationMs)
     }
 
     @Test

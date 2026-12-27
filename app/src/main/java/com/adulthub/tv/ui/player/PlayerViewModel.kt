@@ -120,6 +120,16 @@ class PlayerViewModel(
     private var playbackOwner: SessionOwner? = null
     private var playbackSessionIdentity: SessionIdentity? = null
     private val playbackQualityReporter = PlaybackQualityReporter(playbackRepository)
+
+    /**
+     * Reads the live metrics of the player the screen owns.
+     *
+     * Installed by the composable, because the view model must not hold the player. Without
+     * it a session that has no UI to ask simply is not reported, which is what happened on
+     * every film change before this seam existed.
+     */
+    var technicalInfoProvider: ((PlaybackInfo, Long) -> PlaybackTechnicalInfo?)? = null
+
     internal val reportPlaybackQuality: (PlayerUiState.Ready, PlaybackTechnicalInfo) -> Unit = { ready, metrics ->
         playbackQualityReporter.report(
             ready = ready,
@@ -179,6 +189,7 @@ class PlayerViewModel(
     fun loadItem(itemId: String, resume: Boolean? = null, handoffPositionMs: Long? = null) {
         val playbackRequestId = ++playbackRequestCounter
         loadItemJob?.cancel()
+        reportOutgoingPlaybackQuality()
         _isLoadingRandom.value = false
         resetQualityState()
         loadItemJob = viewModelScope.launch {
@@ -255,6 +266,7 @@ class PlayerViewModel(
         if (_isLoadingRandom.value) return
         val playbackRequestId = ++playbackRequestCounter
         loadItemJob?.cancel()
+        reportOutgoingPlaybackQuality()
         _isLoadingRandom.value = true
         _finalizationCompleted.value = false
         resetQualityState()
@@ -771,13 +783,34 @@ private data class PersistedProgressKey(
     val accountKey: String?
 )
 
-private class PlaybackQualityReporter(
+/**
+ * Reports the session the next film is about to replace.
+ *
+ * A top-level extension (not a member) so [PlayerViewModel] stays within the detekt
+ * TooManyFunctions budget: it reads only the view model's public and internal surface.
+ */
+private fun PlayerViewModel.reportOutgoingPlaybackQuality() {
+    val ready = uiState.value as? PlayerUiState.Ready ?: return
+    val metrics = runCatching {
+        technicalInfoProvider?.invoke(ready.playbackInfo, ready.resolverLatencyMs)
+    }.getOrNull() ?: return
+    reportPlaybackQuality(ready, metrics)
+}
+
+/**
+ * Sends one quality report per reporting session.
+ *
+ * The guard keys on [PlayerUiState.Ready.qualitySessionId] because that is exactly what the
+ * backend deduplicates on (`ON CONFLICT (device_id, session_id) DO NOTHING`): the first
+ * report wins there, so a premature second one would silently discard the final numbers.
+ */
+internal class PlaybackQualityReporter(
     private val playbackRepository: PlaybackRepository
 ) {
-    private var lastReportedPlaybackId: Long? = null
+    private var lastReportedSessionId: String? = null
 
     fun reset() {
-        lastReportedPlaybackId = null
+        lastReportedSessionId = null
     }
 
     fun report(
@@ -786,9 +819,9 @@ private class PlaybackQualityReporter(
         owner: SessionIdentity?,
         scope: CoroutineScope
     ) {
-        if (lastReportedPlaybackId == ready.playbackRequestId) return
+        if (lastReportedSessionId == ready.qualitySessionId) return
         val sessionOwner = owner ?: return
-        lastReportedPlaybackId = ready.playbackRequestId
+        lastReportedSessionId = ready.qualitySessionId
         val v1 = buildPlaybackQualityV1(ready.qualitySessionId, metrics)
         val v2 = if (metrics.isPlaybackQualityV2Complete()) {
             buildPlaybackQualityV2(ready.qualitySessionId, metrics)

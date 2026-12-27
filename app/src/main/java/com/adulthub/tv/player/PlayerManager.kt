@@ -251,6 +251,12 @@ class PlayerManager(
             }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // The intent to play, not isPlaying, decides whether a stall can be seen:
+            // isPlaying also goes false while buffering, which must stay a stall.
+            metrics.onViewerWantsPlayback(playWhenReady)
+        }
+
         override fun onRenderedFirstFrame() {
             metrics.onRenderedFirstFrame()
         }
@@ -701,10 +707,12 @@ class PlayerManager(
                     if (dur > 0L && _durationMs.value != dur) {
                         _durationMs.value = dur
                     }
-                    retryBudget.track(
-                        SystemClock.elapsedRealtime(),
-                        _playbackState.value == Player.STATE_READY && _isPlaying.value
-                    )
+                    val watching = _playbackState.value == Player.STATE_READY && _isPlaying.value
+                    val now = SystemClock.elapsedRealtime()
+                    retryBudget.track(now, watching)
+                    // Watched seconds are credited from this tick only: the poll runs while
+                    // the player plays, so its cadence bounds what can be claimed.
+                    metrics.trackWatchTick(now, watching)
                     delay(POSITION_POLL_INTERVAL_MS)
                 }
             } catch (e: CancellationException) {
@@ -715,6 +723,9 @@ class PlayerManager(
 
     private fun stopPositionPolling() {
         retryBudget.stopTracking()
+        // Every path that stops the poll also ends the watched stretch: a pause, a stop,
+        // a release or the report taken right after one of them.
+        metrics.finishWatching()
         positionPollJob?.cancel()
         positionPollJob = null
     }
