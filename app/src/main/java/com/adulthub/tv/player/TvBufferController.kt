@@ -1,0 +1,524 @@
+package com.adulthub.tv.player
+
+import com.adulthub.tv.data.api.AdultHubApi
+import com.adulthub.tv.data.api.PlaybackCapabilitiesDto
+import com.adulthub.tv.data.api.SessionIdentity
+import com.adulthub.tv.data.local.BufferProfile
+import com.adulthub.tv.diagnostics.AppLog as Log
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
+import retrofit2.HttpException
+
+private const val TAG = "TvBuffer"
+private const val DEFAULT_REFRESH_TTL_MS = 60_000L
+private const val DEFAULT_FRESH_MS = 120_000L
+private const val DEFAULT_STALE_LIMIT_MS = 600_000L
+private const val DEFAULT_FAILURE_BACKOFF_MS = 300_000L
+private const val DEFAULT_UNSUPPORTED_RETRY_MS = 6L * 3_600_000L
+
+/**
+ * How long an unbound answer is waited out before asking again.
+ *
+ * The binding appears when the film's first Range opens a window on the server, which is seconds
+ * after a player is prepared, so a short wait is the whole cost of asking a second time instead
+ * of sizing this film from somebody else's stream.
+ */
+private const val DEFAULT_UNBOUND_RETRY_MS = 5_000L
+
+/** One schedule per film and per sign-in, so switching films is not held back by the last one. */
+private const val MAX_RETRY_KEYS = 8
+
+/**
+ * Answers "which buffering window should the next player use?".
+ *
+ * [windowFor] is called while an `ExoPlayer` is built and must stay cheap: it reads a committed
+ * decision and never suspends, never fetches and never throws. Returning null means "no advice",
+ * and the caller keeps the profile the viewer chose, which is the shipped behaviour.
+ */
+interface TvBufferWindowSource {
+    fun windowFor(manual: BufferProfile, bitrateBps: Long?): TvBufferWindow?
+
+    /**
+     * A player is about to be built, so advice that arrives now is worth more than advice that
+     * arrives after it. Implementations must not block the caller.
+     */
+    fun kick() = Unit
+
+    /**
+     * A source is about to play at [bitrateBps], so the reserve has a byte cost and the advice
+     * may be due again. Implementations must not block the caller: the film starts regardless.
+     */
+    fun noteSourceBitrate(bitrateBps: Long?) = Unit
+
+    /**
+     * Names the film the next player is for and the session its byte requests carry.
+     *
+     * [playbackSessionId] has to be the value that goes out as `X-Playback-Session-Id` on this
+     * film's Range requests: that header is the only name the backend can bind advice to a
+     * session with, and a different value asks about a stream nobody is pulling. A null leaves
+     * the name unchanged for the same film and clears it for another one.
+     *
+     * Implementations must not block the caller and must not fetch here: the film starts either
+     * way, and [kick] is what asks.
+     */
+    fun notePlaybackScope(itemId: String?, playbackSessionId: String?) = Unit
+}
+
+/** The mobile client and any TV build that got no advice use this: the viewer's profile, unchanged. */
+object NoTvBufferAdvice : TvBufferWindowSource {
+    override fun windowFor(manual: BufferProfile, bitrateBps: Long?): TvBufferWindow? = null
+}
+
+/** What one refresh attempt did; the cooldown paths are outcomes too, because tests assert them. */
+enum class TvBufferRefresh {
+    COMMITTED,
+    SKIPPED_NO_SESSION,
+    SKIPPED_COOLDOWN,
+    SKIPPED_IN_FLIGHT,
+    ADVICE_ABSENT,
+    ADVICE_UNBOUND,
+    PAYLOAD_REJECTED,
+    ENDPOINT_UNSUPPORTED,
+    UNAUTHORIZED,
+    NETWORK_FAILED,
+    NO_CLIENT
+}
+
+/** The committed decision, for the diagnostics screen and the tests. */
+data class TvBufferAdviceSnapshot(
+    val committedSeconds: Double,
+    val reason: String?,
+    val held: Boolean,
+    val ageMs: Long,
+    val fresh: Boolean,
+    val transitions: Int,
+    val lastOutcome: TvBufferRefresh?,
+    /** The film this reserve was committed for, and whether the backend bound it at all. */
+    val itemId: String? = null,
+    val bound: Boolean? = null
+)
+
+/**
+ * An answer, or the outcome of not getting one. A failure carries the cooldown it earned, so the
+ * caller cannot forget that a missing endpoint and a dropped packet are different waits.
+ */
+private sealed interface CapabilitiesReadout {
+    data class Answered(val dto: PlaybackCapabilitiesDto) : CapabilitiesReadout
+    data class Failed(val outcome: TvBufferRefresh) : CapabilitiesReadout
+}
+
+/**
+ * Reads `GET /api/v1/playback/capabilities` and turns it into one committed reserve.
+ *
+ * The endpoint takes no query parameter (the backend answers any with HTTP 400), so what this
+ * client says about the film travels in a header: the playback session [notePlaybackScope] was
+ * given is sent as `X-Playback-Session-Id`, and from backend 0.8.25 that is what the answer is
+ * bound to — the film that session has bytes in, declared by `advice_bound` and `advice_item_id`.
+ * Two commitments therefore have to be honoured here, and both are device-level because
+ * `DefaultLoadControl` has no other unit: advice collected for one sign-in must not set the
+ * buffering of the next, and advice measured on one film must not size the reserve of another.
+ * A film change therefore retires the committed reserve instead of carrying it over, and an
+ * answer the backend refuses to bind is refused rather than applied to the wrong film.
+ *
+ * Timing rules, all of them enforced by an injected [clock] rather than by waiting:
+ *
+ * * the request never gates playback. [kick] is fire-and-forget, single-flight, and returns
+ *   without touching the network when a session is missing or the answer is still inside its
+ *   [refreshTtlMs];
+ * * an answer younger than [freshMs] is live advice;
+ * * an answer older than that but younger than [staleLimitMs] still builds players — the reserve
+ *   a device is already running with is a measured state, and throwing it away at the first
+ *   network error would trade a working buffer for the shipped default;
+ * * past [staleLimitMs] the commitment is dropped and the viewer's profile returns;
+ * * a server that has no advice at all, or that answers 404/405, is asked again in hours rather
+ *   than minutes, and a plain failure in [failureBackoffMs].
+ *
+ * A new answer is filtered through [hysteresis] before it is stored, so the reserve a player is
+ * built with is the committed one rather than the instantaneous one.
+ */
+class TvBufferController(
+    private val apiProvider: () -> AdultHubApi?,
+    private val sessionProvider: () -> SessionIdentity?,
+    private val scope: CoroutineScope,
+    private val byteBudgetProvider: () -> Long? = { null },
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val hysteresis: TvBufferHysteresis = TvBufferHysteresis(clock = clock),
+    private val refreshTtlMs: Long = DEFAULT_REFRESH_TTL_MS,
+    private val freshMs: Long = DEFAULT_FRESH_MS,
+    private val staleLimitMs: Long = DEFAULT_STALE_LIMIT_MS,
+    private val failureBackoffMs: Long = DEFAULT_FAILURE_BACKOFF_MS,
+    private val unsupportedRetryMs: Long = DEFAULT_UNSUPPORTED_RETRY_MS,
+    private val unboundRetryMs: Long = DEFAULT_UNBOUND_RETRY_MS
+) : TvBufferWindowSource {
+
+    /** What the next player is for: the film on screen and the session its bytes arrive under. */
+    private data class PlaybackScope(val itemId: String?, val sessionId: String?)
+
+    private data class Entry(
+        val identity: SessionIdentity,
+        val advice: PlaybackBufferAdvice,
+        val readAtMs: Long,
+        val itemId: String?,
+        val sessionId: String?
+    )
+
+    private val fetching = AtomicBoolean(false)
+    private val committedLock = Any()
+    private val crashGuard = CoroutineExceptionHandler { _, error ->
+        Log.w(TAG, "buffer advice attempt stopped (${error.javaClass.simpleName})")
+    }
+
+    @Volatile
+    private var entry: Entry? = null
+
+    private val retryLock = Any()
+
+    /**
+     * When the next request is allowed, per sign-in: a success pushes it by the ttl, a failure by
+     * the backoff. One account's cooldown must not hold the advice of the next account hostage,
+     * and a box signs in to a handful of accounts at most, so the map stays tiny and evicts by age.
+     */
+    private val retries = LinkedHashMap<String, Ask>()
+
+    @Volatile
+    private var observedBitrateBps: Long? = null
+
+    @Volatile
+    private var playbackScope: PlaybackScope? = null
+
+    @Volatile
+    private var lastOutcome: TvBufferRefresh? = null
+
+    /** The schedule of one session, and whether that server said it has no advice at all. */
+    private class Ask(var allowedAtMs: Long = 0L, var endpointSilent: Boolean = false)
+
+    private fun askFor(key: String): Ask = synchronized(retryLock) {
+        retries.getOrPut(key) {
+            Ask().also {
+                retries[key] = it
+                while (retries.size > MAX_RETRY_KEYS) retries.remove(retries.keys.first())
+            }
+        }
+    }
+
+    private fun defer(key: String, allowedAt: Long, silent: Boolean) {
+        synchronized(retryLock) {
+            val ask = askFor(key)
+            ask.allowedAtMs = allowedAt
+            ask.endpointSilent = silent
+        }
+    }
+
+    override fun noteSourceBitrate(bitrateBps: Long?) {
+        observedBitrateBps = bitrateBps?.takeIf { it > 0L && it < Long.MAX_VALUE / 4L }
+        // The rate is what turns the reserve into bytes, and a new source is the moment the
+        // server's own advice can change. The ask is queued and the caller returns on its own:
+        // the film starts now either way.
+        kick()
+    }
+
+    override fun notePlaybackScope(itemId: String?, playbackSessionId: String?) {
+        val previous = playbackScope
+        val sameFilm = previous?.itemId == itemId
+        // A name that arrived earlier for the same film is kept across a note that carries none:
+        // the screen knows the film before the descriptor resolves, and losing the session here
+        // would ask the backend about a stream this player will not be pulling.
+        val sessionId = playbackSessionId ?: previous?.sessionId.takeIf { sameFilm }
+        if (sameFilm && sessionId == previous?.sessionId) return
+        playbackScope = PlaybackScope(itemId, sessionId)
+        val current = entry
+        if (current != null && current.itemId != itemId) {
+            // Retired at the moment the film changes and not at the next player build, because by
+            // then the wrong reserve would already have been written into a LoadControl.
+            drop(current)
+        }
+    }
+
+    override fun windowFor(manual: BufferProfile, bitrateBps: Long?): TvBufferWindow? {
+        val current = entry ?: return null
+        return when {
+            isTrusted(current) -> TvBufferWindowPolicy.windowFor(
+                advice = current.advice,
+                manual = manual,
+                byteBudgetBytes = byteBudgetProvider(),
+                bitrateBps = bitrateBps ?: observedBitrateBps
+            )
+
+            else -> {
+                drop(current)
+                null
+            }
+        }
+    }
+
+    /**
+     * Advice is only this viewer's while all three of its owners still hold: the sign-in it was
+     * collected under, the age it is still live enough for, and the film it was measured on.
+     */
+    private fun isTrusted(current: Entry): Boolean = current.identity == sessionProvider() &&
+        ageOf(current, clock()) <= staleLimitMs &&
+        current.itemId == playbackScope?.itemId
+
+    /** Asks for advice if that is due, without waiting for the answer and without blocking. */
+    override fun kick() {
+        if (fetching.get()) return
+        if (!due(clock(), sessionProvider())) return
+        // Advice is a nice-to-have, so nothing this coroutine does may reach the thread that
+        // started playback: an unexpected failure ends the attempt and leaves the profile.
+        scope.launch(ioDispatcher + crashGuard) { refreshNow() }
+    }
+
+    /**
+     * Whether a request is worth sending now.
+     *
+     * The schedule belongs to the sign-in, so a new account asks for its own advice instead of
+     * inheriting the cooldown of the one that played before it. A commitment that grew stale while
+     * the endpoint was failing is worth another ask, so the viewer does not hold on to a reserve
+     * that was already minutes old for the length of a backoff; an endpoint that answered "no
+     * advice" is not, because asking again says the same thing.
+     */
+    private fun due(now: Long, identity: SessionIdentity?): Boolean {
+        if (identity == null) return false
+        val current = entry?.takeIf { it.identity == identity }
+        // The film the answer belongs to keeps its own schedule, so a commitment is refreshed on
+        // its own clock and a new film can ask its own question at once.
+        return isDue(keyFor(identity, current?.itemId ?: playbackScope?.itemId), now, current)
+    }
+
+    private fun isDue(key: String, now: Long, current: Entry?): Boolean = synchronized(retryLock) {
+        val ask = askFor(key)
+        now >= ask.allowedAtMs || (current != null && ageOf(current, now) > freshMs && !ask.endpointSilent)
+    }
+
+    /**
+     * The request itself, exposed so a test can drive it on a controlled clock instead of
+     * racing the [scope]. Production callers use [kick].
+     */
+    suspend fun refreshNow(): TvBufferRefresh {
+        if (!fetching.compareAndSet(false, true)) return TvBufferRefresh.SKIPPED_IN_FLIGHT
+        return try {
+            attempt()
+        } finally {
+            fetching.set(false)
+        }
+    }
+
+    private suspend fun attempt(): TvBufferRefresh {
+        val identity = sessionProvider()
+        val now = clock()
+        val outcome = when {
+            identity == null -> TvBufferRefresh.SKIPPED_NO_SESSION
+            !due(now, identity) -> TvBufferRefresh.SKIPPED_COOLDOWN
+            else -> fetch(identity, now)
+        }
+        lastOutcome = outcome
+        return outcome
+    }
+
+    /** Drops the advice and the committed reserve, e.g. when the account signs out. */
+    fun clear() {
+        val current = entry
+        entry = null
+        synchronized(retryLock) { retries.clear() }
+        if (current != null) forgetCommitted(current.identity, current.itemId)
+    }
+
+    fun snapshot(): TvBufferAdviceSnapshot? {
+        val current = entry ?: return null
+        val age = clock() - current.readAtMs
+        return if (current.identity == sessionProvider() && age <= staleLimitMs &&
+            current.itemId == playbackScope?.itemId
+        ) {
+            TvBufferAdviceSnapshot(
+                committedSeconds = current.advice.targetSeconds,
+                reason = current.advice.reason,
+                held = current.advice.reserveHeld,
+                ageMs = age,
+                fresh = age <= freshMs,
+                transitions = current.advice.transitions ?: 0,
+                lastOutcome = lastOutcome,
+                itemId = current.itemId,
+                bound = current.advice.bound
+            )
+        } else {
+            null
+        }
+    }
+
+    private suspend fun fetch(identity: SessionIdentity, now: Long): TvBufferRefresh {
+        val scope = playbackScope
+        val key = keyFor(identity, scope?.itemId)
+        val api = apiProvider() ?: return deferred(TvBufferRefresh.NO_CLIENT, now, key)
+        return when (val readout = capabilities(api, now, key, scope?.sessionId)) {
+            is CapabilitiesReadout.Failed -> readout.outcome
+            is CapabilitiesReadout.Answered -> accept(identity, key, readout.dto, now, scope)
+        }
+    }
+
+    private suspend fun capabilities(
+        api: AdultHubApi,
+        now: Long,
+        key: String,
+        playbackSessionId: String?
+    ): CapabilitiesReadout = try {
+        CapabilitiesReadout.Answered(api.getPlaybackCapabilities(playbackSessionId))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: HttpException) {
+        CapabilitiesReadout.Failed(refused(error, now, key))
+    } catch (error: IOException) {
+        Log.d(TAG, "capabilities unreachable (${error.javaClass.simpleName})")
+        CapabilitiesReadout.Failed(deferred(TvBufferRefresh.NETWORK_FAILED, now, key))
+    } catch (error: SerializationException) {
+        Log.w(TAG, "capabilities payload unreadable (${error.javaClass.simpleName})")
+        CapabilitiesReadout.Failed(deferred(TvBufferRefresh.PAYLOAD_REJECTED, now, key))
+    }
+
+    /** Which failure this is decides how long the endpoint is left alone. */
+    private fun refused(error: HttpException, now: Long, key: String): TvBufferRefresh = when (error.code()) {
+        404, 405 -> {
+            Log.d(TAG, "no capabilities endpoint (${error.code()})")
+            deferred(TvBufferRefresh.ENDPOINT_UNSUPPORTED, now, key, unsupportedRetryMs)
+        }
+
+        401, 403 -> {
+            // The session is gone; its advice must not outlive it.
+            Log.d(TAG, "session rejected by capabilities (${error.code()})")
+            clear()
+            deferred(TvBufferRefresh.UNAUTHORIZED, now, key)
+        }
+
+        else -> {
+            // A 400 from this route means the request itself was refused, which is the
+            // server's answer and not a transport problem.
+            Log.w(TAG, "capabilities refused (${error.code()})")
+            deferred(TvBufferRefresh.NETWORK_FAILED, now, key)
+        }
+    }
+
+    private fun accept(
+        identity: SessionIdentity,
+        key: String,
+        dto: PlaybackCapabilitiesDto,
+        now: Long,
+        scope: PlaybackScope?
+    ): TvBufferRefresh = when (val reading = PlaybackBufferAdviceReader.read(dto)) {
+        is BufferAdviceReading.Rejected -> {
+            val absent = reading.reason == ADVICE_ABSENT_REASON
+            deferred(
+                outcome = if (absent) TvBufferRefresh.ADVICE_ABSENT else TvBufferRefresh.PAYLOAD_REJECTED,
+                now = now,
+                key = key,
+                delayMs = if (absent) unsupportedRetryMs else failureBackoffMs
+            )
+        }
+
+        // The backend said in so many words that these numbers are not this session's film.
+        // Sizing a reserve from another viewer's stream is the defect itself, so the answer is
+        // refused and the same question asked again once this player has bytes in flight.
+        is BufferAdviceReading.Accepted -> when {
+            reading.advice.bound == false -> deferred(
+                outcome = TvBufferRefresh.ADVICE_UNBOUND,
+                now = now,
+                key = key,
+                delayMs = unboundRetryMs
+            )
+
+            else -> commitAdvice(identity, key, reading.advice, now, scope)
+        }
+    }
+
+    private fun commitAdvice(
+        identity: SessionIdentity,
+        key: String,
+        advice: PlaybackBufferAdvice,
+        now: Long,
+        scope: PlaybackScope?
+    ): TvBufferRefresh {
+        val bitrate = observedBitrateBps
+        // The same ceiling the window is built with, applied to the sample before it is filtered:
+        // a reserve the heap cannot hold is clamped here, so a dwell can never be spent waiting
+        // for a target the budget already refused.
+        val ceilingSeconds = budgetSeconds(byteBudgetProvider(), bitrate)
+        val commitment = synchronized(committedLock) {
+            hysteresis.commit(
+                key = key,
+                targetSeconds = advice.targetSeconds,
+                reason = advice.reason ?: advice.profileId,
+                forced = advice.signalsMemoryPressure,
+                ceilingSeconds = ceilingSeconds
+            )
+        }
+        entry = Entry(
+            identity = identity,
+            advice = advice.copy(
+                targetSeconds = commitment.targetSeconds,
+                reason = commitment.telemetryReason,
+                reserveHeld = advice.reserveHeld || commitment.held,
+                desiredSeconds = advice.desiredSeconds ?: advice.targetSeconds,
+                transitions = commitment.transitions
+            ),
+            readAtMs = now,
+            itemId = scope?.itemId,
+            sessionId = scope?.sessionId
+        )
+        defer(key, now + refreshTtlMs, silent = false)
+        return TvBufferRefresh.COMMITTED
+    }
+
+    /**
+     * A failed ask keeps whatever commitment is still alive and moves the next ask out. The
+     * reserve a device is running with is a measured state; dropping it at the first dropped
+     * packet would trade a working buffer for the shipped default.
+     */
+    private fun deferred(
+        outcome: TvBufferRefresh,
+        now: Long,
+        key: String,
+        delayMs: Long = failureBackoffMs
+    ): TvBufferRefresh {
+        defer(
+            key = key,
+            allowedAt = now + delayMs,
+            silent = outcome == TvBufferRefresh.ADVICE_ABSENT || outcome == TvBufferRefresh.ENDPOINT_UNSUPPORTED
+        )
+        return outcome
+    }
+
+    private fun ageOf(current: Entry, now: Long): Long = now - current.readAtMs
+
+    /** Retires one surviving commitment: the reserve it was built from is no longer trusted. */
+    private fun drop(current: Entry) {
+        val removed = synchronized(committedLock) {
+            if (entry !== current) false else true.also { entry = null }
+        }
+        // A newer commitment under the same key belongs to a live answer, so it keeps its reserve.
+        if (removed) forgetCommitted(current.identity, current.itemId)
+    }
+
+    private fun forgetCommitted(identity: SessionIdentity, itemId: String?) {
+        synchronized(committedLock) { hysteresis.forget(keyFor(identity, itemId)) }
+    }
+
+    /**
+     * The schedule and the dwell belong to the film and not only to the sign-in: the reserve held
+     * for one title says nothing about the link evidence of the next, and a film change has to be
+     * able to ask its own question instead of waiting out the ttl of the one it left.
+     */
+    private fun keyFor(identity: SessionIdentity, itemId: String?): String {
+        val base = "${identity.serverUrl}|${identity.userId}|${identity.generation}"
+        return if (itemId == null) base else "$base|$itemId"
+    }
+
+    private companion object {
+        const val ADVICE_ABSENT_REASON = "no_adaptive_buffering"
+    }
+}

@@ -131,6 +131,23 @@ interface AdultHubApi {
         @Query("include_sources") includeSources: Boolean = false
     ): PlaybackDescriptorDto
 
+    /**
+     * Streaming capabilities and the adaptive buffering advice of this playback session.
+     *
+     * The backend rejects every query parameter here with HTTP 400, so the session travels in a
+     * header: [playbackSessionId] must be the same value the player puts in `X-Playback-Session-Id`
+     * on this film's Range requests, because that is the name the transfer path recorded the film
+     * under. A null is sent as no header at all, which is what a client that has no session yet
+     * (or a backend older than 0.8.25, which ignores it) expects.
+     *
+     * The answer is `private, no-store`, which is why the caller keeps it in memory and re-asks on
+     * its own clock.
+     */
+    @GET("api/v1/playback/capabilities")
+    suspend fun getPlaybackCapabilities(
+        @Header("X-Playback-Session-Id") playbackSessionId: String?
+    ): PlaybackCapabilitiesDto
+
     @POST("api/v1/playback/prewarm/{video_id}")
     suspend fun prewarmPlaybackStream(@Path("video_id") videoId: String): PrewarmStatusDto
 

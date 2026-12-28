@@ -2,10 +2,12 @@ package com.adulthub.tv.di
 
 import android.app.Application
 import android.content.Context
+import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.AccountKeyProvider
 import com.adulthub.tv.data.local.AccountScope
 import com.adulthub.tv.data.local.AuthDataStore
+import com.adulthub.tv.data.local.BufferProfile
 import com.adulthub.tv.data.local.PhashJobStore
 import com.adulthub.tv.data.local.SearchHistoryStore
 import com.adulthub.tv.data.local.SettingsDataStore
@@ -21,8 +23,10 @@ import com.adulthub.tv.data.repository.StudioRepository
 import com.adulthub.tv.data.resolver.ResolverApi
 import com.adulthub.tv.data.update.AppUpdateManager
 import com.adulthub.tv.data.update.AppUpdateRepository
+import com.adulthub.tv.player.NoTvBufferAdvice
 import com.adulthub.tv.player.PhashCoordinator
 import com.adulthub.tv.player.PlaybackReporter
+import com.adulthub.tv.player.TvBufferWindowSource
 import com.adulthub.tv.ui.auth.AuthViewModel
 import com.adulthub.tv.ui.detail.ItemDetailViewModel
 import com.adulthub.tv.ui.home.HomeViewModel
@@ -41,6 +45,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Before
 import org.junit.Rule
@@ -126,6 +131,21 @@ class ProductionGraphTest {
         assertNotNull(koin.get<AppUpdateManager>())
         assertNotNull(koin.get<PlaybackReporter>())
         assertNotNull(koin.get<PhashCoordinator>())
+
+        // The adaptive reserve is one device-wide decision, not one per player, and it must
+        // resolve on both flavours. On mobile it has to be the inert source: the phone never
+        // queries the capabilities endpoint and never rebuilds a window.
+        val bufferSource = koin.get<TvBufferWindowSource>()
+        assertNotNull(bufferSource)
+        assertSame(bufferSource, koin.get<TvBufferWindowSource>())
+        if (BuildConfig.FLAVOR != "tv") assertSame(NoTvBufferAdvice, bufferSource)
+
+        // Inert means inert: naming a film on the mobile source binds nothing, asks nothing and
+        // changes nothing, so the shared player screen can report scope without the phone
+        // ever reaching the capabilities endpoint.
+        bufferSource.notePlaybackScope("telegram:vid-1", "tvsession000000000000a")
+        assertNull(bufferSource.windowFor(BufferProfile.STANDARD, null))
+        assertSame(bufferSource, koin.get<TvBufferWindowSource>())
     }
 
     @Test

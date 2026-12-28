@@ -1,5 +1,6 @@
 package com.adulthub.tv.di
 
+import com.adulthub.tv.BuildConfig
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.local.AccountKeyProvider
 import com.adulthub.tv.data.local.AccountScope
@@ -19,7 +20,11 @@ import com.adulthub.tv.data.resolver.ResolverApi
 import com.adulthub.tv.data.resolver.ResolverApiClient
 import com.adulthub.tv.data.update.AppUpdateManager
 import com.adulthub.tv.data.update.AppUpdateRepository
+import com.adulthub.tv.player.NoTvBufferAdvice
 import com.adulthub.tv.player.PlaybackPolicyInterceptor
+import com.adulthub.tv.player.TvBufferBudget
+import com.adulthub.tv.player.TvBufferController
+import com.adulthub.tv.player.TvBufferWindowSource
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
@@ -82,6 +87,23 @@ val appModule = module {
         )
     }
     single<ResolverApi> { DynamicResolverApi(get(), get()) }
+    // The adaptive playback reserve, or the absence of it. The mobile flavour resolves to the
+    // no-op source: it never queries the capabilities endpoint and its player keeps the profile
+    // the viewer chose, exactly as before. Only a TV box has to trade a heap it barely has
+    // against a stall in the middle of a film.
+    single<TvBufferWindowSource> {
+        if (BuildConfig.FLAVOR != "tv") {
+            NoTvBufferAdvice
+        } else {
+            val budget = TvBufferBudget(androidContext(), get())
+            TvBufferController(
+                apiProvider = { get<AdultHubClientManager>().getApiOrNull() },
+                sessionProvider = { get<AdultHubClientManager>().currentSessionIdentity() },
+                scope = get(),
+                byteBudgetProvider = { budget.bytes() }
+            )
+        }
+    }
     single {
         com.adulthub.tv.player.PlaybackReporter(
             playbackRepository = get(),
