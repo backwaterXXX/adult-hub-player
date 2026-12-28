@@ -43,6 +43,7 @@ import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.di.PLAYBACK_HTTP_CLIENT
 import com.adulthub.tv.player.PhashCoordinator
 import com.adulthub.tv.player.PlayerManager
+import com.adulthub.tv.player.TvBufferWindowSource
 import com.adulthub.tv.player.adultHubVideoId
 import com.adulthub.tv.ui.theme.OledBlack
 import java.util.Locale
@@ -94,16 +95,30 @@ fun PlayerScreen(
 
     val settingsDataStore: SettingsDataStore = koinInject()
     val playbackHttpClient: OkHttpClient = koinInject(qualifier = named(PLAYBACK_HTTP_CLIENT))
+    val bufferWindowSource: TvBufferWindowSource = koinInject()
     val playerViewHolder = remember { mutableStateOf<PlayerView?>(null) }
     val playerManagerState by produceState<PlayerManager?>(null, context, settingsDataStore) {
+        // The film this screen was opened for is named before the player exists, because the
+        // window is written into the `LoadControl` at build time: an answer committed for the film
+        // the viewer left must not be the one this player is built with, and an answer that arrives
+        // during this playback is the decision for the next one.
+        bufferWindowSource.notePlaybackScope(itemId, null)
+        bufferWindowSource.kick()
         val bufferProfile = settingsDataStore.bufferProfile.first()
-        val manager = PlayerManager(context, coroutineScope, bufferProfile, playbackHttpClient)
+        val manager = PlayerManager(context, coroutineScope, bufferProfile, playbackHttpClient, bufferWindowSource)
         // The view is detached before the player is released.
         manager.onBeforeRelease = { playerViewHolder.value?.player = null }
         value = manager
         // The composition owns the player. It is released when the screen leaves,
         // also when the screen was left before the player was created.
         awaitDispose { manager.release() }
+    }
+    LaunchedEffect(itemId, readyState?.qualitySessionId) {
+        // Only the resolved playback record carries the session id the player is going to put on
+        // its Range requests, and that header is the one name the backend can bind advice to a
+        // film with. Asking again here is what turns a fallback answer into a bound one.
+        bufferWindowSource.notePlaybackScope(itemId, readyState?.qualitySessionId)
+        bufferWindowSource.kick()
     }
     if (playerManagerState == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

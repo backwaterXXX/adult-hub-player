@@ -77,9 +77,17 @@ class PlayerManager(
     // Must be the application-wide client that carries CleartextOriginInterceptor and
     // PlaybackPolicyInterceptor. The manager never builds its own client, so a stream
     // cannot bypass the cleartext policy.
-    private val httpClient: OkHttpClient
+    private val httpClient: OkHttpClient,
+    // Adaptive buffering for Android TV. The mobile client passes nothing and keeps the viewer's
+    // profile verbatim. DefaultLoadControl is immutable, so the answer is read once, while this
+    // player is constructed: it is the decision for *this* playback, and a later answer is the
+    // decision for the next one. Rebuilding a running player to apply one would restart the film,
+    // which costs the viewer more than the reserve it saves.
+    private val bufferWindowSource: TvBufferWindowSource = NoTvBufferAdvice
 ) {
     val exoPlayer: ExoPlayer
+    // The durations this player was built with, and the origin they came from.
+    val bufferWindow: TvBufferWindow
     private var mediaSession: MediaSession? = null
     private var positionPollJob: Job? = null
     private var retryJob: Job? = null
@@ -284,7 +292,8 @@ class PlayerManager(
     }
 
     init {
-        metrics.activeBufferProfileId = bufferProfile.name.lowercase()
+        bufferWindow = chosenBufferWindow()
+        metrics.activeBufferProfileId = bufferWindow.telemetryId
         // No decoder extension (e.g. media3-decoder-ffmpeg) is bundled, so hardware-to-
         // software fallback relies on setEnableDecoderFallback plus the platform c2.*
         // software codecs; an extension renderer mode without an extension is a no-op.
@@ -298,12 +307,12 @@ class PlayerManager(
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                bufferProfile.minBufferMs,
-                bufferProfile.maxBufferMs,
-                bufferProfile.playbackStartMs,
-                bufferProfile.rebufferMs
+                bufferWindow.minBufferMs,
+                bufferWindow.maxBufferMs,
+                bufferWindow.playbackStartMs,
+                bufferWindow.rebufferMs
             )
-            .setBackBuffer(bufferProfile.backBufferMs, true)
+            .setBackBuffer(bufferWindow.backBufferMs, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -328,6 +337,38 @@ class PlayerManager(
         }
     }
 
+    /**
+     * Advice is optional in the strongest sense: the profile the viewer chose is a complete
+     * answer on its own. So the only thing that can displace it here is a window the loader would
+     * have rejected — arriving at the builder with it would cost playback, and cost it with an
+     * error the viewer cannot act on.
+     */
+    private fun chosenBufferWindow(): TvBufferWindow {
+        val manual = TvBufferWindow.manual(bufferProfile)
+        val candidate = bufferWindowSource.windowFor(bufferProfile, bitrateBps = null)?.normalized()
+        return when {
+            candidate == null -> manual
+            !candidate.isAcceptedByLoadControl() -> {
+                Log.w(TAG, "Adaptive buffer window inconsistent, keeping ${manual.profileId}")
+                manual
+            }
+
+            else -> candidate
+        }
+    }
+
+    /**
+     * Tells the buffering policy which rate the next decision should price its reserve in.
+     *
+     * Never called for a seek: a seek moves inside the same source, so it changes the bytes the
+     * player must refill but not the window that is right for them, and re-asking there would
+     * spend a request on an event the viewer causes several times a minute.
+     */
+    private fun noteActiveBitrate() {
+        val variant = activeQuality
+        bufferWindowSource.noteSourceBitrate(variant?.bitrate ?: variant?.estimatedAverageBitrate)
+    }
+
     fun prepareAndPlay(
         streamUrl: String,
         startPositionMs: Long = 0L,
@@ -345,6 +386,7 @@ class PlayerManager(
         totalRetryCount = 0
         _retryStatus.value = null
         activeQuality = null
+        noteActiveBitrate()
         playbackRequest = PlaybackRequest(itemId, streamUrl, title, headers.toMap())
         try {
             startPlayback(streamUrl, startPositionMs, title, headers, resetPlaybackSpeed = true, resumePlayback = true)
@@ -384,6 +426,9 @@ class PlayerManager(
             _retryStatus.value = null
             playbackRequest = request.copy(streamUrl = streamUrl)
             activeQuality = variant
+            // A different rendition is a different byte cost for the same reserve. The running
+            // player keeps its window; this is the evidence for the next one.
+            noteActiveBitrate()
             try {
                 startPlayback(streamUrl, positionMs, request.title, request.headers, resetPlaybackSpeed = false, resumePlayback = resumePlayback)
             } catch (error: Exception) {
@@ -409,6 +454,7 @@ class PlayerManager(
         scheduleQualitySwitchTimeout(pending)
         playbackRequest = pending.previousRequest
         activeQuality = pending.previousQuality
+        noteActiveBitrate()
         try {
             startPlayback(
                 streamUrl = pending.previousRequest.streamUrl,
