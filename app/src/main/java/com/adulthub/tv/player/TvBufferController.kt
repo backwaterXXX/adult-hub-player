@@ -5,6 +5,8 @@ import com.adulthub.tv.data.api.PlaybackCapabilitiesDto
 import com.adulthub.tv.data.api.SessionIdentity
 import com.adulthub.tv.data.local.BufferProfile
 import com.adulthub.tv.diagnostics.AppLog as Log
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -13,8 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import retrofit2.HttpException
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "TvBuffer"
 private const val DEFAULT_REFRESH_TTL_MS = 60_000L

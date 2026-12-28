@@ -109,6 +109,7 @@ object PlaybackBufferAdviceReader {
         val maxBufferMs = fields.millisField("max_buffer_ms")
         return when {
             rawTarget <= 0.0 -> BufferAdviceReading.Rejected("target_not_positive")
+
             // A reply whose own floor sits above its own ceiling describes no window this client
             // could build, so the whole sample is evidence that cannot be trusted.
             minBufferMs != null && maxBufferMs != null && minBufferMs > maxBufferMs ->
@@ -145,7 +146,7 @@ object PlaybackBufferAdviceReader {
                 // the binding is an declaration the client may act on, not one it may invent.
                 bound = fields.booleanField("advice_bound"),
                 serverItemId = fields.stringField("advice_item_id")
-                    ?.takeIf { it.length <= MAX_ADVICE_ITEM_ID_CHARS },
+                    ?.takeIf { it.length <= MAX_ADVICE_ITEM_ID_CHARS }
             ),
             targetWasClamped = target != rawTarget
         )

@@ -123,6 +123,7 @@ class TvBufferHysteresis(
             // directions, because dwelling on blocks the budget just rejected keeps bytes the
             // device was told to give back.
             !enabled || (clampedToCeiling && wanted < state.seconds) -> move(state, wanted, reason, stamp)
+
             wanted == state.seconds || inDeadBand(wanted, state.seconds) -> {
                 state.pendingSeconds = null
                 hold(state, reason)
@@ -130,6 +131,7 @@ class TvBufferHysteresis(
 
             // Deepening costs bytes only, so the dead band is the whole filter.
             wanted > state.seconds -> move(state, wanted, reason, stamp)
+
             else -> retire(state, wanted, reason, forced, stamp)
         }
     }
@@ -177,6 +179,7 @@ class TvBufferHysteresis(
         }
 
         state.pendingSeconds == wanted -> true
+
         else -> {
             state.pendingSeconds = wanted
             false

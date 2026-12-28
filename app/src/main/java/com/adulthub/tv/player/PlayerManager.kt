@@ -86,6 +86,7 @@ class PlayerManager(
     private val bufferWindowSource: TvBufferWindowSource = NoTvBufferAdvice
 ) {
     val exoPlayer: ExoPlayer
+
     // The durations this player was built with, and the origin they came from.
     val bufferWindow: TvBufferWindow
     private var mediaSession: MediaSession? = null
@@ -348,6 +349,7 @@ class PlayerManager(
         val candidate = bufferWindowSource.windowFor(bufferProfile, bitrateBps = null)?.normalized()
         return when {
             candidate == null -> manual
+
             !candidate.isAcceptedByLoadControl() -> {
                 Log.w(TAG, "Adaptive buffer window inconsistent, keeping ${manual.profileId}")
                 manual
