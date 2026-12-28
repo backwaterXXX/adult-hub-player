@@ -59,8 +59,7 @@ internal fun Map<String, JsonElement>.wholeNumberField(name: String, max: Long):
 }
 
 /** A JSON string, or null for a number, a boolean, `null` or an absent field. */
-internal fun Map<String, JsonElement>.stringField(name: String): String? =
-    (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+internal fun Map<String, JsonElement>.stringField(name: String): String? = (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 /**
  * A JSON boolean literal.
@@ -68,5 +67,4 @@ internal fun Map<String, JsonElement>.stringField(name: String): String? =
  * `booleanOrNull` reads the *content*, so a quoted `"true"` passes it: the primitive has to be
  * unquoted as well, or a server that changed the type of a field is believed instead of refused.
  */
-internal fun Map<String, JsonElement>.booleanField(name: String): Boolean? =
-    (this[name] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+internal fun Map<String, JsonElement>.booleanField(name: String): Boolean? = (this[name] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull

@@ -74,8 +74,7 @@ class PlaybackCapabilitiesDtoTest {
         }
     """.trimIndent()
 
-    private fun fieldsOf(raw: String): Map<String, JsonElement> =
-        json.decodeFromString(PlaybackCapabilitiesDto.serializer(), raw).adaptiveBufferingFields()
+    private fun fieldsOf(raw: String): Map<String, JsonElement> = json.decodeFromString(PlaybackCapabilitiesDto.serializer(), raw).adaptiveBufferingFields()
 
     private fun assertSeconds(expected: Double, actual: Double?) {
         assertNotNull("expected a number, got null", actual)
@@ -199,6 +198,5 @@ class PlaybackCapabilitiesDtoTest {
 
     private fun JsonElement.booleanLiteral(): Boolean = (this as JsonPrimitive).booleanOrNull!!
 
-    private fun JsonElement.jsonArrayStrings(): List<String> =
-        (this as JsonArray).map { (it as JsonPrimitive).content }
+    private fun JsonElement.jsonArrayStrings(): List<String> = (this as JsonArray).map { (it as JsonPrimitive).content }
 }

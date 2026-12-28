@@ -183,8 +183,7 @@ class TvBufferHysteresis(
         }
     }
 
-    private fun inDeadBand(wanted: Double, committed: Double): Boolean =
-        abs(wanted - committed) <= maxOf(band, ratio * abs(committed))
+    private fun inDeadBand(wanted: Double, committed: Double): Boolean = abs(wanted - committed) <= maxOf(band, ratio * abs(committed))
 
     private fun prime(key: String, wanted: Double, reason: String?, stamp: Long): TvReserveCommitment {
         if (byKey.size >= capacity && key !in byKey) byKey.remove(byKey.keys.first())

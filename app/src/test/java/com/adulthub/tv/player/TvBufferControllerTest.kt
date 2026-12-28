@@ -101,8 +101,7 @@ class TvBufferControllerTest {
         now = millis
     }
 
-    private fun account(index: Int): SessionIdentity =
-        SessionIdentity(serverUrl = "https://hub.example", userId = "u$index", generation = index.toLong())
+    private fun account(index: Int): SessionIdentity = SessionIdentity(serverUrl = "https://hub.example", userId = "u$index", generation = index.toLong())
 
     @Test
     fun `no session means no request and no window`() = runTest {

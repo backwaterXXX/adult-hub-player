@@ -515,7 +515,7 @@ class TvBufferController(
      */
     private fun keyFor(identity: SessionIdentity, itemId: String?): String {
         val base = "${identity.serverUrl}|${identity.userId}|${identity.generation}"
-        return if (itemId == null) base else "$base|${itemId}"
+        return if (itemId == null) base else "$base|$itemId"
     }
 
     private companion object {

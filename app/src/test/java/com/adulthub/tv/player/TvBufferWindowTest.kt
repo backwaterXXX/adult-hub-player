@@ -225,7 +225,7 @@ class TvBufferWindowTest {
                 for (budget in budgets) {
                     for (bitrate in bitrates) {
                         val window = window(advice(target, maxBufferMs = 60_000, rebufferMs = 4_000), profile, budget, bitrate)
-                        assertTrue("rejected for $profile/$target/${budget}/${bitrate}", window.isAcceptedByLoadControl())
+                        assertTrue("rejected for $profile/$target/$budget/$bitrate", window.isAcceptedByLoadControl())
                         assertTrue(window.minBufferMs >= profile.playbackStartMs)
                         assertEquals(window.playbackStartMs, profile.playbackStartMs)
                         assertTrue(window.rebufferMs <= profile.rebufferMs)
@@ -235,8 +235,7 @@ class TvBufferWindowTest {
         }
     }
 
-    private fun dto(raw: String): PlaybackCapabilitiesDto =
-        json.decodeFromString(PlaybackCapabilitiesDto.serializer(), raw)
+    private fun dto(raw: String): PlaybackCapabilitiesDto = json.decodeFromString(PlaybackCapabilitiesDto.serializer(), raw)
 
     @Test
     fun `a missing or unusable answer keeps the viewer's profile`() {
@@ -260,11 +259,10 @@ class TvBufferWindowTest {
             "target_not_positive",
             (PlaybackBufferAdviceReader.read(dto("""{"adaptive_buffering": {"target_buffer_seconds": -3}}""")) as BufferAdviceReading.Rejected).reason
         )
+        val staleCeiling = """{"adaptive_buffering": {"target_buffer_seconds": 20, "min_buffer_ms": 40000, "max_buffer_ms": 6000}}"""
         assertEquals(
             "limits_inconsistent",
-            (PlaybackBufferAdviceReader.read(
-                dto("""{"adaptive_buffering": {"target_buffer_seconds": 20, "min_buffer_ms": 40000, "max_buffer_ms": 6000}}""")
-            ) as BufferAdviceReading.Rejected).reason
+            (PlaybackBufferAdviceReader.read(dto(staleCeiling)) as BufferAdviceReading.Rejected).reason
         )
     }
 
