@@ -692,6 +692,10 @@ class PlayerManager(
         playbackGeneration += 1
         retryJob?.cancel()
         retryJob = null
+        // Teardown closes the measurement windows with the playback: a seek correlation that outlived
+        // the stopped stream would still credit an instant resume nobody is watching any more.
+        pendingSeekCompletionJob?.cancel()
+        pendingSeekCompletionJob = null
         playbackRequest = null
         activeQuality = null
         _retryStatus.value = null
@@ -792,6 +796,10 @@ class PlayerManager(
         playbackGeneration += 1
         retryJob?.cancel()
         retryJob = null
+        // Retired while the listener is still attached, so no window of this playback can report
+        // a measurement after the player it measured is gone.
+        pendingSeekCompletionJob?.cancel()
+        pendingSeekCompletionJob = null
         playbackRequest = null
         _retryStatus.value = null
         stopPositionPolling()
