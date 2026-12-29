@@ -140,8 +140,7 @@ internal fun bytesForMillis(millis: Int, bitrateBps: Long?): Long? {
     // live path's `allocatedBytes < byteCost` heap guard would read as affordable. A rate whose
     // byte cost does not fit the type is priced as unknown instead, the same branch an absent
     // bitrate takes, so the guard closes rather than reopening under overflow.
-    if (bitrateBps > Long.MAX_VALUE / ms) return null
-    return ms * bitrateBps / 8_000L
+    return if (bitrateBps > Long.MAX_VALUE / ms) null else ms * bitrateBps / 8_000L
 }
 
 /**

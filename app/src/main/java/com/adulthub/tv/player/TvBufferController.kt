@@ -265,12 +265,11 @@ class TvBufferController(
         // the screen knows the film before the descriptor resolves, and losing the session here
         // would ask the backend about a stream this player will not be pulling.
         val sessionId = playbackSessionId ?: previous?.sessionId.takeIf { sameFilm }
-        if (previous != null && previous.fromPlayer && previous.itemId != itemId &&
-            sessionId != null && previous.sessionId == sessionId
-        ) {
+        val streamed = previous?.takeIf { it.fromPlayer && it.itemId != itemId && it.sessionId == sessionId }
+        if (streamed != null && sessionId != null) {
             // The player has already named this exact stream, so the route's name is the lagging
             // half of the pair and not a film change. Keep the name the bytes are pulled under.
-            playbackScope = previous.copy(sessionId = sessionId)
+            playbackScope = streamed.copy(sessionId = sessionId)
             return
         }
         if (sameFilm && sessionId == previous?.sessionId) return
@@ -286,24 +285,25 @@ class TvBufferController(
     override fun noteStreamedScope(itemId: String?, playbackSessionId: String?) {
         val previous = playbackScope
         val sessionId = playbackSessionId ?: previous?.sessionId.takeIf { previous?.itemId == itemId }
-        if (previous != null && previous.fromPlayer && previous.itemId == itemId &&
+        val alreadyNamed = previous != null && previous.fromPlayer && previous.itemId == itemId &&
             previous.sessionId == sessionId
-        ) {
-            return
-        }
+        if (alreadyNamed) return
         playbackScope = PlaybackScope(itemId, sessionId, fromPlayer = true)
-        val current = entry ?: return
-        if (current.itemId == itemId) return
+        val current = entry
         // A committed answer the player attributes to the very session it was measured on belongs
         // to this film, whatever the route still calls it. The label follows the stream, because a
-        // stale label would retire advice the backend had just bound to this film's bytes.
-        if (sessionId != null && current.sessionId == sessionId) {
-            synchronized(committedLock) {
-                if (entry === current) entry = current.copy(itemId = itemId)
+        // stale label would retire advice the backend had just bound to this film's bytes. A sample
+        // of any other stream is retired here rather than at the next player build, because by then
+        // the wrong reserve would already have been written into a LoadControl.
+        if (current != null && current.itemId != itemId) {
+            if (sessionId != null && current.sessionId == sessionId) {
+                synchronized(committedLock) {
+                    if (entry === current) entry = current.copy(itemId = itemId)
+                }
+            } else {
+                drop(current)
             }
-            return
         }
-        drop(current)
     }
 
     override fun windowFor(manual: BufferProfile, bitrateBps: Long?): TvBufferWindow? {

@@ -88,7 +88,7 @@ class PlayerLiveReserveWiringTest {
         assertEquals(1, SourceContract.occurrences(body, ".setLoadControl("))
         assertTrue(
             "without the permission the player gets the built control verbatim",
-            Regex("else\\s*\\{\\s*loadControl\\s*}").containsMatchIn(body)
+            Regex("""else\s*\{\s*loadControl\s*}""").containsMatchIn(body)
         )
     }
 
