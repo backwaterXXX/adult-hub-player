@@ -16,8 +16,7 @@ internal object SourceContract {
         if (File(candidate, "gradlew").isFile) candidate else candidate.parentFile
     }
 
-    fun text(vararg segments: String): String =
-        File(root, segments.joinToString("/")).readText()
+    fun text(vararg segments: String): String = File(root, segments.joinToString("/")).readText()
 
     /**
      * The block that starts at [header], up to and including the brace that closes it.
@@ -38,6 +37,7 @@ internal object SourceContract {
             val char = source[index]
             when {
                 inComment -> inComment = char != '\n'
+
                 inString -> when {
                     escaped -> escaped = false
                     char == '\\' -> escaped = true
@@ -45,8 +45,11 @@ internal object SourceContract {
                 }
 
                 char == '/' && source.getOrNull(index + 1) == '/' -> inComment = true
+
                 char == '"' -> inString = true
+
                 char == '{' -> depth += 1
+
                 char == '}' -> {
                     depth -= 1
                     if (depth == 0) return source.substring(start, index + 1)

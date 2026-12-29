@@ -125,8 +125,7 @@ class TvAdaptiveLoadControl(
         return builtDecision || runCatching { topUpWanted(parameters) }.getOrDefault(false)
     }
 
-    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
-        delegate.shouldStartPlayback(parameters)
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean = delegate.shouldStartPlayback(parameters)
 
     override fun shouldContinuePreloading(
         playerId: PlayerId,
@@ -139,8 +138,7 @@ class TvAdaptiveLoadControl(
 
     override fun getBackBufferDurationUs(playerId: PlayerId): Long = delegate.getBackBufferDurationUs(playerId)
 
-    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean =
-        delegate.retainBackBufferFromKeyframe(playerId)
+    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean = delegate.retainBackBufferFromKeyframe(playerId)
 
     override fun onPrepared(playerId: PlayerId) = delegate.onPrepared(playerId)
 

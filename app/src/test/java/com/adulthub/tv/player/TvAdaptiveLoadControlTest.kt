@@ -117,18 +117,23 @@ class TvAdaptiveLoadControlTest {
 
     private fun parameters(bufferedMs: Long, speed: Float = 1f) = parametersUs(bufferedMs * 1_000L, speed)
 
-    /** The same parameters with the buffer in micros, for a value no millisecond form can hold. */
+    /**
+     * The same parameters with the buffer in micros, for a value no millisecond form can hold. The
+     * tail is positional `playbackPositionUs, bufferedDurationUs, playbackSpeed, playWhenReady,
+     * rebuffering, targetLiveOffsetUs, lastRebufferRealtimeMs`: the parameters are Java's, so Kotlin
+     * cannot name them here and ktlint will not carry the names inline either.
+     */
     private fun parametersUs(bufferedUs: Long, speed: Float = 1f) = LoadControl.Parameters(
         PlayerId("test"),
         timeline,
         mediaPeriodId,
-        /* playbackPositionUs = */ 0L,
-        /* bufferedDurationUs = */ bufferedUs,
-        /* playbackSpeed = */ speed,
-        /* playWhenReady = */ true,
-        /* rebuffering = */ false,
-        /* targetLiveOffsetUs = */ C.TIME_UNSET,
-        /* lastRebufferRealtimeMs = */ C.TIME_UNSET
+        0L,
+        bufferedUs,
+        speed,
+        true,
+        false,
+        C.TIME_UNSET,
+        C.TIME_UNSET
     )
 
     @Test
@@ -254,7 +259,13 @@ class TvAdaptiveLoadControlTest {
     fun `the reserve is re-read on a poll and not on every loader tick`() {
         var reads = 0
         var now = 0L
-        val control = control(liveWindow = { reads += 1; advice() }, clock = { now })
+        val control = control(
+            liveWindow = {
+                reads += 1
+                advice()
+            },
+            clock = { now }
+        )
 
         // The loader asks many times a second, and each ask reads the heap: a poll is what keeps this
         // feature from costing frames.
@@ -333,7 +344,10 @@ class TvAdaptiveLoadControlTest {
         var now = 0L
         var reads = 0
         val control = control(
-            liveWindow = { reads += 1; advice() },
+            liveWindow = {
+                reads += 1
+                advice()
+            },
             liveEpoch = { epoch },
             clock = { now }
         )
