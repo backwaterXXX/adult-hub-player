@@ -145,6 +145,10 @@ class ProductionGraphTest {
         // ever reaching the capabilities endpoint.
         bufferSource.notePlaybackScope("telegram:vid-1", "tvsession000000000000a")
         assertNull(bufferSource.windowFor(BufferProfile.STANDARD, null))
+        // The player's own naming is inert here too: it binds nothing and asks nothing, so a film
+        // the descriptor named cannot reach a capabilities endpoint on its own.
+        bufferSource.noteStreamedScope("telegram:vid-2", "tvsession000000000000b")
+        assertNull(bufferSource.windowFor(BufferProfile.STANDARD, null))
         assertSame(bufferSource, koin.get<TvBufferWindowSource>())
     }
 

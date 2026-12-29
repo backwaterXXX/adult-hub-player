@@ -7,11 +7,16 @@ import com.adulthub.tv.data.local.BufferProfile
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -57,8 +62,18 @@ class TvBufferAdviceBindingTest {
         const val TWENTY_FOUR_MEBIBYTES = 24L * 1_048_576L
         const val FILM_A = "telegram:vid-a"
         const val FILM_B = "telegram:vid-b"
+        const val FILM_C = "telegram:vid-c"
         const val SESSION_A = "tvsession000000000000a"
         const val SESSION_B = "tvsession000000000000b"
+        const val SESSION_C = "tvsession000000000000c"
+
+        /** Answers the backend says describe the session it was asked about, at 45 s and at 30 s. */
+        const val BOUND_45 = """{"target_buffer_seconds": 45.0, "advice_scope": "session",
+             "advice_bound": true, "advice_item_id": "telegram:vid-a"}"""
+        const val BOUND_30 = """{"target_buffer_seconds": 30.0, "advice_scope": "session",
+             "advice_bound": true, "advice_item_id": "telegram:vid-b"}"""
+        const val BOUND_30_C = """{"target_buffer_seconds": 30.0, "advice_scope": "session",
+             "advice_bound": true, "advice_item_id": "telegram:vid-c"}"""
     }
 
     @Before
@@ -71,22 +86,24 @@ class TvBufferAdviceBindingTest {
         scope.cancel()
     }
 
-    private fun newController(): TvBufferController = TvBufferController(
+    private fun newController(liveReserveEnabled: Boolean = false): TvBufferController = TvBufferController(
         apiProvider = { api },
         sessionProvider = { session },
         scope = scope,
         byteBudgetProvider = { budget },
         clock = { now },
         ioDispatcher = dispatcher,
-        hysteresis = TvBufferHysteresis(clock = { now }, enabled = true)
+        hysteresis = TvBufferHysteresis(clock = { now }, enabled = true),
+        liveReserveEnabled = liveReserveEnabled
     )
 
     private fun answers(adaptive: String) {
+        coEvery { api.getPlaybackCapabilities(any()) } returns payload(adaptive)
+    }
+
+    private fun payload(adaptive: String): PlaybackCapabilitiesDto {
         val raw = if (adaptive.isEmpty()) "{}" else """{"adaptive_buffering": $adaptive}"""
-        coEvery { api.getPlaybackCapabilities(any()) } returns json.decodeFromString(
-            PlaybackCapabilitiesDto.serializer(),
-            raw
-        )
+        return json.decodeFromString(PlaybackCapabilitiesDto.serializer(), raw)
     }
 
     private fun at(millis: Long) {
@@ -254,5 +271,218 @@ class TvBufferAdviceBindingTest {
         assertEquals(FILM_A, source.snapshot()!!.itemId)
         assertEquals(true, source.snapshot()!!.bound)
         coVerify(exactly = 1) { api.getPlaybackCapabilities(any()) }
+    }
+
+    @Test
+    fun `the film being streamed outranks the film the route still names`() = runTest {
+        answers(
+            """{"target_buffer_seconds": 45.0, "advice_scope": "session", "advice_bound": true,
+             "advice_item_id": "tg:-1001:11:doc"}"""
+        )
+        val source = newController()
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        source.refreshNow()
+
+        // The screen navigated to A and the player is pulling B under the very session the answer was
+        // measured on. The backend bound these numbers to that stream, so the route's name is the
+        // stale half of the pair and the reserve belongs to the film being watched.
+        source.noteStreamedScope(FILM_B, SESSION_A)
+        assertEquals(45_000, source.windowFor(BufferProfile.STANDARD, null)!!.minBufferMs)
+        assertEquals(FILM_B, source.snapshot()!!.itemId)
+    }
+
+    @Test
+    fun `a streamed film change retires the reserve the route would have kept`() = runTest {
+        val source = newController()
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        source.refreshNow()
+        assertEquals(45_000, source.windowFor(BufferProfile.STANDARD, null)!!.minBufferMs)
+
+        // Random-next moves to another film on the same player and the route keeps its old name, so
+        // without the player's word nothing here would notice: A's measurement would size B's
+        // buffer for the rest of the film. A new session is a new stream, and that reserve is retired.
+        source.noteStreamedScope(FILM_B, SESSION_B)
+        assertNull(source.windowFor(BufferProfile.STANDARD, null))
+        assertNull(source.snapshot())
+    }
+
+    @Test
+    fun `a route name that lags the player does not retire the streamed reserve`() = runTest {
+        answers(
+            """{"target_buffer_seconds": 45.0, "advice_scope": "session", "advice_bound": true,
+             "advice_item_id": "tg:-1001:11:doc"}"""
+        )
+        val source = newController()
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        source.refreshNow()
+        source.noteStreamedScope(FILM_B, SESSION_A)
+
+        // The screen recomposes after the player and repeats the name it has been holding since the
+        // film before. It cannot unname a stream the player is pulling bytes for.
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        assertEquals(45_000, source.windowFor(BufferProfile.STANDARD, null)!!.minBufferMs)
+        assertEquals(FILM_B, source.snapshot()!!.itemId)
+    }
+
+    @Test
+    fun `a streamed name with no session cannot claim a film the route left`() = runTest {
+        val source = newController()
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        source.refreshNow()
+
+        // A name the player carries but no header to prove it: the session is the only claim that an
+        // answer measured on one stream belongs to another, so the reserve goes with the film it
+        // cannot be shown to describe.
+        source.noteStreamedScope(FILM_B, null)
+        assertNull(source.windowFor(BufferProfile.STANDARD, null))
+    }
+
+    @Test
+    fun `a reserve may revise a running player only when the source says so`() = runTest {
+        val inert = newController()
+        inert.notePlaybackScope(FILM_A, SESSION_A)
+        inert.refreshNow()
+        val live = newController(liveReserveEnabled = true)
+        live.notePlaybackScope(FILM_A, SESSION_A)
+        live.refreshNow()
+
+        val frozen = inert.windowFor(BufferProfile.STANDARD, EIGHT_MBPS)!!
+        val movable = live.windowFor(BufferProfile.STANDARD, EIGHT_MBPS)!!
+        // Off is the shipped state, and turning it on buys a permission and nothing else: the same
+        // advice builds the same durations either way.
+        assertFalse(frozen.liveReserveAllowed)
+        assertTrue(movable.liveReserveAllowed)
+        assertEquals(frozen.minBufferMs, movable.minBufferMs)
+        assertEquals(frozen.maxBufferMs, movable.maxBufferMs)
+        assertEquals(frozen.playbackStartMs, movable.playbackStartMs)
+        assertEquals(frozen.rebufferMs, movable.rebufferMs)
+    }
+
+    @Test
+    fun `an answer that lands after the film moved is dropped instead of committed`() = runTest {
+        val held = CompletableDeferred<PlaybackCapabilitiesDto>()
+        val source = newController()
+        var outcome: TvBufferRefresh? = null
+        coEvery { api.getPlaybackCapabilities(any()) } coAnswers { held.await() }
+        source.notePlaybackScope(FILM_A, SESSION_A)
+
+        // The ask goes out for A and parks on the response: the server is slow, not broken, and the
+        // viewer does not wait for it.
+        val inflight = launch(start = CoroutineStart.UNDISPATCHED) { outcome = source.refreshNow() }
+        assertEquals(TvBufferRefresh.SKIPPED_IN_FLIGHT, source.refreshNow())
+
+        // Random-next moves the player in place to another film, under another session.
+        source.noteStreamedScope(FILM_B, SESSION_B)
+        held.complete(payload(BOUND_45))
+        inflight.join()
+        advanceUntilIdle()
+
+        // A's numbers describe bytes nobody is pulling any more. Writing them as the commitment would
+        // size B's buffer from the stream the viewer left, so the answer is dropped whole and the
+        // fallback is the shipped one: the profile the viewer chose, not a stranger's reserve.
+        assertEquals(TvBufferRefresh.SUPERSEDED, outcome)
+        assertNull(source.windowFor(BufferProfile.STANDARD, EIGHT_MBPS))
+        assertNull(source.snapshot())
+        coVerify(exactly = 1) { api.getPlaybackCapabilities(SESSION_A) }
+    }
+
+    @Test
+    fun `a superseded answer costs the new film neither a reserve nor a cooldown`() = runTest {
+        val held = CompletableDeferred<PlaybackCapabilitiesDto>()
+        val source = newController()
+        coEvery { api.getPlaybackCapabilities(any()) } coAnswers { held.await() }
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        val inflight = launch(start = CoroutineStart.UNDISPATCHED) { source.refreshNow() }
+        source.noteStreamedScope(FILM_B, SESSION_B)
+        held.complete(payload(BOUND_45))
+        inflight.join()
+        advanceUntilIdle()
+
+        // Discarding an answer may not also retire the question: the film that is playing asks its
+        // own the moment the in-flight one is out of the way, and it asks under its own session.
+        answers(BOUND_30)
+        assertEquals(TvBufferRefresh.COMMITTED, source.refreshNow())
+        coVerify(exactly = 1) { api.getPlaybackCapabilities(SESSION_B) }
+        assertEquals(30_000, source.windowFor(BufferProfile.STANDARD, EIGHT_MBPS)!!.minBufferMs)
+        assertEquals(FILM_B, source.snapshot()!!.itemId)
+    }
+
+    @Test
+    fun `a restart under a new session leaves the answer of the one it replaced`() = runTest {
+        val held = CompletableDeferred<PlaybackCapabilitiesDto>()
+        val source = newController()
+        var outcome: TvBufferRefresh? = null
+        coEvery { api.getPlaybackCapabilities(any()) } coAnswers { held.await() }
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        val inflight = launch(start = CoroutineStart.UNDISPATCHED) { outcome = source.refreshNow() }
+
+        // The same film, prepared again after an error: the item never changed, but the descriptor
+        // did, and every byte of the retry arrives under a session the ask never named.
+        source.noteStreamedScope(FILM_A, SESSION_B)
+        held.complete(payload(BOUND_45))
+        inflight.join()
+        advanceUntilIdle()
+
+        // The old session is closed, so whatever it measured is evidence about a transfer that has
+        // ended. The reserve returns to the viewer's profile rather than to a dead stream's number.
+        assertEquals(TvBufferRefresh.SUPERSEDED, outcome)
+        assertNull(source.windowFor(BufferProfile.STANDARD, EIGHT_MBPS))
+        assertNull(source.snapshot())
+    }
+
+    @Test
+    fun `an answer older than two moves leaves the film being pulled the only one committed`() = runTest {
+        val held = CompletableDeferred<PlaybackCapabilitiesDto>()
+        val source = newController()
+        var outcome: TvBufferRefresh? = null
+        coEvery { api.getPlaybackCapabilities(any()) } coAnswers { held.await() }
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        val inflight = launch(start = CoroutineStart.UNDISPATCHED) { outcome = source.refreshNow() }
+
+        // The viewer skips on twice while the ask is in flight, and each film plays under its own
+        // session: the answer that comes back is the oldest of the three and describes none of them.
+        source.noteStreamedScope(FILM_B, SESSION_B)
+        source.noteStreamedScope(FILM_C, SESSION_C)
+        held.complete(payload(BOUND_45))
+        inflight.join()
+        advanceUntilIdle()
+
+        // Nothing older than the live stream is ever written, so however many moves overtook the
+        // answer, at most one commitment can exist at the end of it and it names the film playing.
+        assertEquals(TvBufferRefresh.SUPERSEDED, outcome)
+        assertNull(source.windowFor(BufferProfile.STANDARD, EIGHT_MBPS))
+        assertNull(source.snapshot())
+
+        answers(BOUND_30_C)
+        assertEquals(TvBufferRefresh.COMMITTED, source.refreshNow())
+        assertEquals(FILM_C, source.snapshot()!!.itemId)
+        coVerify(exactly = 1) { api.getPlaybackCapabilities(SESSION_C) }
+    }
+
+    @Test
+    fun `the timeout of a retired stream is not owed by the film that replaced it`() = runTest {
+        val held = CompletableDeferred<PlaybackCapabilitiesDto>()
+        val source = newController()
+        var outcome: TvBufferRefresh? = null
+        coEvery { api.getPlaybackCapabilities(any()) } coAnswers { held.await() }
+        source.notePlaybackScope(FILM_A, SESSION_A)
+        val inflight = launch(start = CoroutineStart.UNDISPATCHED) { outcome = source.refreshNow() }
+
+        // Seeked on, restarted under a new session, and then the transport gives up on the stream
+        // nobody is pulling any more.
+        source.noteStreamedScope(FILM_B, SESSION_B)
+        held.completeExceptionally(IOException("the retired stream timed out"))
+        inflight.join()
+        advanceUntilIdle()
+
+        // A failed ask is still an ask that belonged to another film, so its backoff is spent on
+        // that film's schedule: the film being watched is not made to wait for a transport error it
+        // did not cause, and its very next question is answered rather than cooled down.
+        assertEquals(TvBufferRefresh.NETWORK_FAILED, outcome)
+        answers(BOUND_30)
+        assertEquals(TvBufferRefresh.COMMITTED, source.refreshNow())
+        coVerify(exactly = 1) { api.getPlaybackCapabilities(SESSION_B) }
+        assertEquals(30_000, source.windowFor(BufferProfile.STANDARD, EIGHT_MBPS)!!.minBufferMs)
+        assertEquals(FILM_B, source.snapshot()!!.itemId)
     }
 }

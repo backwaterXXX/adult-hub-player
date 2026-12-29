@@ -214,6 +214,53 @@ class TvBufferWindowTest {
     }
 
     @Test
+    fun `reserve seconds and bytes round-trip through the same rate`() {
+        val window = window(advice(30.0, maxBufferMs = 45_000), bitrate = eightMbps)
+
+        // 30 s at 8 Mbps is 30,000,000 bytes, and feeding that cost back must recover the same 30 s.
+        assertEquals(30_000_000L, window.reserveBytesAt(eightMbps))
+        assertEquals(30.0, budgetSeconds(window.reserveBytesAt(eightMbps), eightMbps)!!, 1e-6)
+        // An unknown rate leaves both byte measures unknown rather than inventing a fast stream.
+        assertNull(window.reserveBytesAt(null))
+        assertNull(window.burstBytesAt(null))
+    }
+
+    @Test
+    fun `a byte cost the type cannot hold is priced as unknown instead of wrapping`() {
+        // A server `bitrate` is only guarded by `> 0`, so a sentinel (Long.MAX_VALUE) or an absurd
+        // 2^51 fits the field; both would overflow the product into a *positive* wrapped cost.
+        assertNull(bytesForMillis(45_000, Long.MAX_VALUE))
+        assertNull(bytesForMillis(45_000, 1L shl 51))
+        // Legitimate rates still price, however high, so the guard bites only on overflow.
+        assertEquals(15_000_000_000L, bytesForMillis(600_000, 200_000_000L))
+        assertEquals(56_250_000_000L, bytesForMillis(45_000, 10_000_000_000L))
+        // The exact boundary: the last rate a 45 s burst can hold, and the first one it cannot.
+        val fits = Long.MAX_VALUE / 45_000
+        assertEquals(45_000L * fits / 8_000L, bytesForMillis(45_000, fits))
+        assertNull(bytesForMillis(45_000, fits + 1))
+    }
+
+    @Test
+    fun `the permission to revise a running player changes no duration and survives normalising`() {
+        val frozen = window(advice(45.0, maxBufferMs = 60_000), bitrate = eightMbps)
+        val movable = TvBufferWindowPolicy.windowFor(
+            advice(45.0, maxBufferMs = 60_000),
+            BufferProfile.STANDARD,
+            null,
+            eightMbps,
+            liveReserve = true
+        )
+
+        assertTrue(movable.liveReserveAllowed)
+        assertFalse(frozen.liveReserveAllowed)
+        // The player reads this window again while it is loading, through normalized().
+        assertTrue(movable.normalized().liveReserveAllowed)
+        assertEquals(frozen.minBufferMs, movable.minBufferMs)
+        assertEquals(frozen.maxBufferMs, movable.maxBufferMs)
+        assertEquals(frozen.playbackStartMs, movable.playbackStartMs)
+    }
+
+    @Test
     fun `every window the policy can build is one the builder accepts`() {
         val targets = listOf(0.5, 1.0, 8.0, 20.0, 45.0, 120.0, 400.0)
         val profiles = BufferProfile.entries

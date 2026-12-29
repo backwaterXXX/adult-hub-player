@@ -39,7 +39,16 @@ data class TvBufferWindow(
     val held: Boolean = false,
     /** A byte budget cut the requested reserve down. */
     val clampedToBudget: Boolean = false,
-    val profileId: String = ""
+    val profileId: String = "",
+    /**
+     * The source allows this reserve to revise a player that is already running.
+     *
+     * `DefaultLoadControl` freezes its durations at build time, so a reserve that arrives mid-film
+     * is inert unless something reads it again while the loader asks. This flag is that
+     * permission, and it is off unless the app deliberately asks for the live path — a window
+     * built from a profile the viewer chose must keep behaving exactly as it did.
+     */
+    val liveReserveAllowed: Boolean = false
 ) {
     /**
      * Identifier reported as `buffer_profile` in the playback-quality summary.
@@ -125,7 +134,14 @@ internal fun budgetSeconds(bytes: Long?, bitrateBps: Long?): Double? {
 
 internal fun bytesForMillis(millis: Int, bitrateBps: Long?): Long? {
     if (bitrateBps == null || bitrateBps <= 0L || millis <= 0) return null
-    return millis.toLong() * bitrateBps / 8_000L
+    val ms = millis.toLong()
+    // `bitrate` is a server-supplied Long guarded only by `> 0` (VideoVariants.toDomain), so a
+    // sentinel or a lie can overflow `ms * bitrateBps` into a *positive* wrapped value that the
+    // live path's `allocatedBytes < byteCost` heap guard would read as affordable. A rate whose
+    // byte cost does not fit the type is priced as unknown instead, the same branch an absent
+    // bitrate takes, so the guard closes rather than reopening under overflow.
+    if (bitrateBps > Long.MAX_VALUE / ms) return null
+    return ms * bitrateBps / 8_000L
 }
 
 /**
@@ -153,12 +169,16 @@ object TvBufferWindowPolicy {
      * the player will hold fits the heap. Both are needed: without a rate there is no byte
      * cost to measure, and then the policy refuses to go deeper than the profile the viewer
      * picked, which is exposure the app already ships.
+     *
+     * [liveReserve] stamps the permission to revise a player that is already running onto the
+     * window. It changes no duration, so the same advice builds the same player either way.
      */
     fun windowFor(
         advice: PlaybackBufferAdvice,
         manual: BufferProfile,
         byteBudgetBytes: Long?,
-        bitrateBps: Long?
+        bitrateBps: Long?,
+        liveReserve: Boolean = false
     ): TvBufferWindow {
         val manualWindow = TvBufferWindow.manual(manual)
         val requestedReserveMs = (advice.targetSeconds * 1000.0).roundToInt().coerceAtLeast(TvBufferWindow.MIN_PLAYABLE_THRESHOLD_MS)
@@ -203,7 +223,8 @@ object TvBufferWindowPolicy {
             reserveSeconds = reserveMs / 1000.0,
             held = advice.reserveHeld,
             clampedToBudget = clamped,
-            profileId = tvBufferShapeId(advice)
+            profileId = tvBufferShapeId(advice),
+            liveReserveAllowed = liveReserve
         ).normalized()
     }
 }

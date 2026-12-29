@@ -36,11 +36,12 @@ private const val DEFAULT_UNBOUND_RETRY_MS = 5_000L
 private const val MAX_RETRY_KEYS = 8
 
 /**
- * Answers "which buffering window should the next player use?".
+ * Answers "which buffering window should this player use?".
  *
- * [windowFor] is called while an `ExoPlayer` is built and must stay cheap: it reads a committed
- * decision and never suspends, never fetches and never throws. Returning null means "no advice",
- * and the caller keeps the profile the viewer chose, which is the shipped behaviour.
+ * [windowFor] is called while an `ExoPlayer` is built, and again while one is loading when the
+ * source allows a live reserve, so it must stay cheap: it reads a committed decision and never
+ * suspends, never fetches and never throws. Returning null means "no advice", and the caller keeps
+ * the profile the viewer chose, which is the shipped behaviour.
  */
 interface TvBufferWindowSource {
     fun windowFor(manual: BufferProfile, bitrateBps: Long?): TvBufferWindow?
@@ -69,6 +70,16 @@ interface TvBufferWindowSource {
      * way, and [kick] is what asks.
      */
     fun notePlaybackScope(itemId: String?, playbackSessionId: String?) = Unit
+
+    /**
+     * Names the film the player is pulling bytes for, with the header value it sends for it.
+     *
+     * [notePlaybackScope] can only name the film navigation asked for, and a player that changes
+     * film in place leaves that name behind — so for the length of one film the client would size
+     * its reserve from the stream the viewer left. This is the same scope named by the only caller
+     * that reads the descriptor, and it is the name the backend can have bound the advice to.
+     */
+    fun noteStreamedScope(itemId: String?, playbackSessionId: String?) = Unit
 }
 
 /** The mobile client and any TV build that got no advice use this: the viewer's profile, unchanged. */
@@ -79,6 +90,9 @@ object NoTvBufferAdvice : TvBufferWindowSource {
 /** What one refresh attempt did; the cooldown paths are outcomes too, because tests assert them. */
 enum class TvBufferRefresh {
     COMMITTED,
+
+    /** The film or the stream moved while the answer was in flight, so it describes neither. */
+    SUPERSEDED,
     SKIPPED_NO_SESSION,
     SKIPPED_COOLDOWN,
     SKIPPED_IN_FLIGHT,
@@ -138,7 +152,9 @@ private sealed interface CapabilitiesReadout {
  *   network error would trade a working buffer for the shipped default;
  * * past [staleLimitMs] the commitment is dropped and the viewer's profile returns;
  * * a server that has no advice at all, or that answers 404/405, is asked again in hours rather
- *   than minutes, and a plain failure in [failureBackoffMs].
+ *   than minutes, and a plain failure in [failureBackoffMs];
+ * * an answer that lands after the film or the session it was asked for has been replaced is
+ *   dropped instead of committed, because the stream it measured is no longer the one playing.
  *
  * A new answer is filtered through [hysteresis] before it is stored, so the reserve a player is
  * built with is the committed one rather than the instantaneous one.
@@ -156,11 +172,28 @@ class TvBufferController(
     private val staleLimitMs: Long = DEFAULT_STALE_LIMIT_MS,
     private val failureBackoffMs: Long = DEFAULT_FAILURE_BACKOFF_MS,
     private val unsupportedRetryMs: Long = DEFAULT_UNSUPPORTED_RETRY_MS,
-    private val unboundRetryMs: Long = DEFAULT_UNBOUND_RETRY_MS
+    private val unboundRetryMs: Long = DEFAULT_UNBOUND_RETRY_MS,
+    /**
+     * Whether a committed reserve may also revise a player that is already running, instead of
+     * sizing only the next one. Off by default: the live path is the half of this feature that
+     * touches a film the viewer is watching, and a deeper reserve has to be seen to hold on a box
+     * before it is asked for mid-film.
+     */
+    private val liveReserveEnabled: Boolean = false
 ) : TvBufferWindowSource {
 
-    /** What the next player is for: the film on screen and the session its bytes arrive under. */
-    private data class PlaybackScope(val itemId: String?, val sessionId: String?)
+    /**
+     * What the next player is for: the film on screen and the session its bytes arrive under.
+     *
+     * [fromPlayer] separates a name the player read off its own descriptor from a name navigation
+     * still holds, which is the difference between the film being pulled and the film that was
+     * asked for.
+     */
+    private data class PlaybackScope(
+        val itemId: String?,
+        val sessionId: String?,
+        val fromPlayer: Boolean = false
+    )
 
     private data class Entry(
         val identity: SessionIdentity,
@@ -232,6 +265,14 @@ class TvBufferController(
         // the screen knows the film before the descriptor resolves, and losing the session here
         // would ask the backend about a stream this player will not be pulling.
         val sessionId = playbackSessionId ?: previous?.sessionId.takeIf { sameFilm }
+        if (previous != null && previous.fromPlayer && previous.itemId != itemId &&
+            sessionId != null && previous.sessionId == sessionId
+        ) {
+            // The player has already named this exact stream, so the route's name is the lagging
+            // half of the pair and not a film change. Keep the name the bytes are pulled under.
+            playbackScope = previous.copy(sessionId = sessionId)
+            return
+        }
         if (sameFilm && sessionId == previous?.sessionId) return
         playbackScope = PlaybackScope(itemId, sessionId)
         val current = entry
@@ -242,6 +283,29 @@ class TvBufferController(
         }
     }
 
+    override fun noteStreamedScope(itemId: String?, playbackSessionId: String?) {
+        val previous = playbackScope
+        val sessionId = playbackSessionId ?: previous?.sessionId.takeIf { previous?.itemId == itemId }
+        if (previous != null && previous.fromPlayer && previous.itemId == itemId &&
+            previous.sessionId == sessionId
+        ) {
+            return
+        }
+        playbackScope = PlaybackScope(itemId, sessionId, fromPlayer = true)
+        val current = entry ?: return
+        if (current.itemId == itemId) return
+        // A committed answer the player attributes to the very session it was measured on belongs
+        // to this film, whatever the route still calls it. The label follows the stream, because a
+        // stale label would retire advice the backend had just bound to this film's bytes.
+        if (sessionId != null && current.sessionId == sessionId) {
+            synchronized(committedLock) {
+                if (entry === current) entry = current.copy(itemId = itemId)
+            }
+            return
+        }
+        drop(current)
+    }
+
     override fun windowFor(manual: BufferProfile, bitrateBps: Long?): TvBufferWindow? {
         val current = entry ?: return null
         return when {
@@ -249,7 +313,8 @@ class TvBufferController(
                 advice = current.advice,
                 manual = manual,
                 byteBudgetBytes = byteBudgetProvider(),
-                bitrateBps = bitrateBps ?: observedBitrateBps
+                bitrateBps = bitrateBps ?: observedBitrateBps,
+                liveReserve = liveReserveEnabled
             )
 
             else -> {
@@ -262,10 +327,20 @@ class TvBufferController(
     /**
      * Advice is only this viewer's while all three of its owners still hold: the sign-in it was
      * collected under, the age it is still live enough for, and the film it was measured on.
+     *
+     * The film may be named two ways. A route names the film it asked for, and then only a matching
+     * name keeps the commitment; a player names the film it is pulling bytes for, and then the
+     * stream itself is the evidence — the backend bound that answer to that session, so a route
+     * still holding the previous film's name says nothing about which film is playing.
      */
-    private fun isTrusted(current: Entry): Boolean = current.identity == sessionProvider() &&
-        ageOf(current, clock()) <= staleLimitMs &&
-        current.itemId == playbackScope?.itemId
+    private fun isTrusted(current: Entry): Boolean {
+        val scope = playbackScope
+        val namedThisFilm = current.itemId == scope?.itemId
+        val streamedOnThisSession = scope?.fromPlayer == true && current.sessionId != null &&
+            current.sessionId == scope.sessionId
+        return current.identity == sessionProvider() && clock() - current.readAtMs <= staleLimitMs &&
+            (namedThisFilm || streamedOnThisSession)
+    }
 
     /** Asks for advice if that is due, without waiting for the answer and without blocking. */
     override fun kick() {
@@ -295,7 +370,7 @@ class TvBufferController(
 
     private fun isDue(key: String, now: Long, current: Entry?): Boolean = synchronized(retryLock) {
         val ask = askFor(key)
-        now >= ask.allowedAtMs || (current != null && ageOf(current, now) > freshMs && !ask.endpointSilent)
+        now >= ask.allowedAtMs || (current != null && now - current.readAtMs > freshMs && !ask.endpointSilent)
     }
 
     /**
@@ -334,9 +409,7 @@ class TvBufferController(
     fun snapshot(): TvBufferAdviceSnapshot? {
         val current = entry ?: return null
         val age = clock() - current.readAtMs
-        return if (current.identity == sessionProvider() && age <= staleLimitMs &&
-            current.itemId == playbackScope?.itemId
-        ) {
+        return if (isTrusted(current)) {
             TvBufferAdviceSnapshot(
                 committedSeconds = current.advice.targetSeconds,
                 reason = current.advice.reason,
@@ -443,6 +516,20 @@ class TvBufferController(
         now: Long,
         scope: PlaybackScope?
     ): TvBufferRefresh {
+        // The ask carries the scope read before the round trip, and a round trip is long enough for
+        // the player to move: random-next, a restart after an error, or a route that resolved its
+        // descriptor late all leave the film being pulled under another session than the one asked
+        // about. Such an answer measures a stream nobody is pulling any more, and writing it here
+        // would do two kinds of damage at once — it would size the current film from the previous
+        // session's bytes, and it would replace the commitment the current film is entitled to earn.
+        // So it is dropped whole: no dwell spent on a discarded sample, no entry, no cooldown moved
+        // for the film that is playing. `fromPlayer` is deliberately not compared: it says who named
+        // the scope, not which stream the numbers describe.
+        val current = playbackScope
+        if (scope?.itemId != current?.itemId || scope?.sessionId != current?.sessionId) {
+            Log.d(TAG, "buffer advice dropped: the stream it was asked for has been replaced")
+            return TvBufferRefresh.SUPERSEDED
+        }
         val bitrate = observedBitrateBps
         // The same ceiling the window is built with, applied to the sample before it is filtered:
         // a reserve the heap cannot hold is clamped here, so a dwell can never be spent waiting
@@ -492,8 +579,6 @@ class TvBufferController(
         )
         return outcome
     }
-
-    private fun ageOf(current: Entry, now: Long): Long = now - current.readAtMs
 
     /** Retires one surviving commitment: the reserve it was built from is no longer trusted. */
     private fun drop(current: Entry) {
