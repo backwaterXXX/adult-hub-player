@@ -51,6 +51,9 @@ private const val QUALITY_SWITCH_TIMEOUT_MS = 20_000L
 private const val QUALITY_SWITCH_MAX_PROGRESS_EXTENSIONS = 2
 private const val MEDIA_SESSION_ID = "AdultHubTvSession"
 
+/** The header the backend binds playback advice to; the same value goes to the capabilities query. */
+private const val PLAYBACK_SESSION_HEADER = "X-Playback-Session-Id"
+
 private data class PlaybackRequest(
     val itemId: String,
     val streamUrl: String,
@@ -79,10 +82,12 @@ class PlayerManager(
     // cannot bypass the cleartext policy.
     private val httpClient: OkHttpClient,
     // Adaptive buffering for Android TV. The mobile client passes nothing and keeps the viewer's
-    // profile verbatim. DefaultLoadControl is immutable, so the answer is read once, while this
-    // player is constructed: it is the decision for *this* playback, and a later answer is the
-    // decision for the next one. Rebuilding a running player to apply one would restart the film,
-    // which costs the viewer more than the reserve it saves.
+    // profile verbatim. DefaultLoadControl is immutable and ExoPlayer has no buffer knob at
+    // runtime, so the answer is read while this player is constructed and becomes the decision for
+    // *this* playback. A source that allows a live reserve can still revise it mid-film through
+    // TvAdaptiveLoadControl, which only ever asks the loader for more material; rebuilding a
+    // running player to apply a later answer would restart the film, which costs the viewer more
+    // than the reserve it saves.
     private val bufferWindowSource: TvBufferWindowSource = NoTvBufferAdvice
 ) {
     val exoPlayer: ExoPlayer
@@ -316,10 +321,25 @@ class PlayerManager(
             .setBackBuffer(bufferWindow.backBufferMs, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+        // Only a source that says so may revise a running player, and the wrapper can only ever ask
+        // for more material inside the bounds this control was built with. Without the flag the
+        // player holds the exact LoadControl this file shipped before the live path existed.
+        val reserveControl = if (bufferWindow.liveReserveAllowed) {
+            TvAdaptiveLoadControl(
+                delegate = loadControl,
+                built = bufferWindow,
+                liveWindow = ::liveBufferWindow,
+                bitrateBps = ::liveBitrateBps,
+                liveEpoch = { _seekRevision.value },
+                onReserveRevised = { metrics.activeBufferProfileId = it.telemetryId }
+            )
+        } else {
+            loadControl
+        }
 
         exoPlayer = ExoPlayer.Builder(context, renderersFactory)
             .setAudioAttributes(audioAttributes, true)
-            .setLoadControl(loadControl)
+            .setLoadControl(reserveControl)
             .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
             .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
             .build()
@@ -367,8 +387,41 @@ class PlayerManager(
      * spend a request on an event the viewer causes several times a minute.
      */
     private fun noteActiveBitrate() {
-        val variant = activeQuality
-        bufferWindowSource.noteSourceBitrate(variant?.bitrate ?: variant?.estimatedAverageBitrate)
+        bufferWindowSource.noteSourceBitrate(liveBitrateBps())
+    }
+
+    /** The rate of the variant the player was told to pull, which is what a reserve costs in bytes. */
+    private fun liveBitrateBps(): Long? = activeQuality?.bitrate ?: activeQuality?.estimatedAverageBitrate
+
+    /**
+     * The reserve the source stands behind for the film this player is pulling, priced in the bytes
+     * of the variant actually selected.
+     *
+     * Read while the loader decides, because that is the only moment a `DefaultLoadControl` can
+     * still change its mind. Nothing here may throw or block: the answer is whether bytes keep
+     * arriving. A window the builder would have rejected, or one that came from the viewer's own
+     * profile rather than from advice, is not a revision — the built thresholds stand.
+     */
+    private fun liveBufferWindow(): TvBufferWindow? {
+        val candidate = runCatching { bufferWindowSource.windowFor(bufferProfile, liveBitrateBps()) }
+            .getOrNull()?.normalized() ?: return null
+        return candidate.takeIf {
+            it.origin == TvBufferWindowOrigin.ADVICE && it.isAcceptedByLoadControl()
+        }
+    }
+
+    /**
+     * Names the film this player is about to pull bytes for, with the session those bytes carry.
+     *
+     * The screen names the film it navigated to, and a player that changes film in place leaves that
+     * name behind — which is the difference between sizing a reserve from the stream the viewer
+     * watches and sizing it from the one they left.
+     */
+    private fun noteStreamedScope(request: PlaybackRequest) {
+        if (request.itemId.isBlank()) return
+        runCatching {
+            bufferWindowSource.noteStreamedScope(request.itemId, request.headers[PLAYBACK_SESSION_HEADER])
+        }
     }
 
     fun prepareAndPlay(
@@ -388,8 +441,13 @@ class PlayerManager(
         totalRetryCount = 0
         _retryStatus.value = null
         activeQuality = null
+        val request = PlaybackRequest(itemId, streamUrl, title, headers.toMap())
+        playbackRequest = request
+        // The film is named before the rate is noted, because noting the rate is what asks the
+        // server: an ask sent before this line would go out under the session of the film the viewer
+        // has just left, and the answer to it is worth nothing here.
+        noteStreamedScope(request)
         noteActiveBitrate()
-        playbackRequest = PlaybackRequest(itemId, streamUrl, title, headers.toMap())
         try {
             startPlayback(streamUrl, startPositionMs, title, headers, resetPlaybackSpeed = true, resumePlayback = true)
         } catch (error: Exception) {
@@ -692,6 +750,10 @@ class PlayerManager(
         playbackGeneration += 1
         retryJob?.cancel()
         retryJob = null
+        // Teardown closes the measurement windows with the playback: a seek correlation that outlived
+        // the stopped stream would still credit an instant resume nobody is watching any more.
+        pendingSeekCompletionJob?.cancel()
+        pendingSeekCompletionJob = null
         playbackRequest = null
         activeQuality = null
         _retryStatus.value = null
@@ -792,6 +854,10 @@ class PlayerManager(
         playbackGeneration += 1
         retryJob?.cancel()
         retryJob = null
+        // Retired while the listener is still attached, so no window of this playback can report
+        // a measurement after the player it measured is gone.
+        pendingSeekCompletionJob?.cancel()
+        pendingSeekCompletionJob = null
         playbackRequest = null
         _retryStatus.value = null
         stopPositionPolling()

@@ -34,6 +34,14 @@ import org.koin.dsl.module
 
 const val PLAYBACK_HTTP_CLIENT = "playback_http_client"
 
+/**
+ * The live half of the adaptive reserve: whether a committed advice may deepen a player that is
+ * already running, instead of only sizing the next one. Off, the way the backend's
+ * `PLAYBACK_BUFFER_HYSTERESIS_ENABLED` is off — the advice ships, the layer that touches a film the
+ * viewer is watching waits for a box to be seen holding the deeper reserve without stalling.
+ */
+private const val TV_LIVE_BUFFER_RESERVE = false
+
 val appModule = module {
     single { KeyStoreCrypto() }
     single { AuthDataStore(androidContext(), get()) }
@@ -100,7 +108,8 @@ val appModule = module {
                 apiProvider = { get<AdultHubClientManager>().getApiOrNull() },
                 sessionProvider = { get<AdultHubClientManager>().currentSessionIdentity() },
                 scope = get(),
-                byteBudgetProvider = { budget.bytes() }
+                byteBudgetProvider = { budget.bytes() },
+                liveReserveEnabled = TV_LIVE_BUFFER_RESERVE
             )
         }
     }

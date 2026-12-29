@@ -81,6 +81,10 @@ internal class PlaybackMetricsTracker(
 ) {
     var preparingStartedAt: Long? = null
     var lastErrorCategory: String? = null
+
+    // Written from the loader thread when a live reserve revises a running player, read by the
+    // reporter thread, so it cannot be cached in a register on either side.
+    @Volatile
     var activeBufferProfileId: String? = null
     var readyLoggedForCurrentMedia = false
     var videoDecoderName: String? = null
