@@ -1,5 +1,7 @@
 package com.adulthub.tv.data.repository
 
+import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.api.toResolverVideo
 import com.adulthub.tv.data.local.SessionOwner
 import com.adulthub.tv.data.local.SessionOwnerProvider
 import com.adulthub.tv.data.model.TvChannel
@@ -14,6 +16,20 @@ data class ChannelHistoryPage(
     val nextOffsetId: Long?,
     val hasMore: Boolean,
     val messageCount: Int
+)
+
+/**
+ * One server-selected page of a channel's catalogue.
+ *
+ * [fetchedCount] is what the server returned before the client dropped duplicates:
+ * the next offset has to advance by that number, otherwise an already seen range is
+ * requested again and the rest of the selection hides behind an emptied page.
+ */
+data class ChannelCatalogPage(
+    val videos: List<VideoDto>,
+    val fetchedCount: Int,
+    val hasMore: Boolean,
+    val totalCount: Int
 )
 
 /**
@@ -45,7 +61,12 @@ open class ChannelRepository(
      * Resolver, so a response that arrives after the address changed must not
      * fill the cache of the new configuration.
      */
-    private val resolverOrigin: (suspend () -> String?)? = null
+    private val resolverOrigin: (suspend () -> String?)? = null,
+    /**
+     * Gives access to the canonical catalogue, which selects a channel by its
+     * identifier and orders and pages that selection on the server.
+     */
+    private val clientManager: AdultHubClientManager? = null
 ) {
     private val videoCacheLock = Any()
     private val videoCache = LinkedHashMap<String, VideoDto>(CACHE_MAX_VIDEOS * 4, 0.75f, true)
@@ -253,6 +274,55 @@ open class ChannelRepository(
         }
     }
 
+    /**
+     * One page of the channel selection the server already filtered and ordered.
+     *
+     * The catalogue picks rows by the channel identifier alone, so a second channel
+     * that happens to publish under the same name can never join the page.
+     */
+    open suspend fun getChannelCatalogPage(
+        channelId: String,
+        offset: Int,
+        limit: Int,
+        sort: String,
+        direction: String,
+        minDurationSeconds: Int?,
+        maxDurationSeconds: Int?
+    ): Result<ChannelCatalogPage> = withContext(Dispatchers.IO) {
+        val owner = accountScope?.currentOwner()
+        val origin = currentOrigin()
+        val api = clientManager?.getApiOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Adult Hub catalogue is not reachable"))
+        try {
+            val response = api.getVideos(
+                offset = offset.coerceAtLeast(0),
+                limit = limit.coerceIn(1, CATALOG_PAGE_LIMIT),
+                sort = sort,
+                direction = direction,
+                channelId = channelId,
+                minDuration = minDurationSeconds,
+                maxDuration = maxDurationSeconds
+            )
+            if (!isCurrentRequest(owner, origin)) return@withContext Result.failure(StaleSessionException())
+            val baseUrl = clientManager?.currentServerUrl.orEmpty()
+            val mapped = response.items.map { it.toResolverVideo(baseUrl) }
+            val deduped = mapped.distinctBy { it.providerVideoId.ifBlank { it.id } }
+            cacheVideos(deduped)
+            Result.success(
+                ChannelCatalogPage(
+                    videos = deduped,
+                    fetchedCount = response.items.size,
+                    hasMore = response.hasMore,
+                    totalCount = response.totalCount
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     open suspend fun search(query: String): Result<List<VideoDto>> = withContext(Dispatchers.IO) {
         val owner = accountScope?.currentOwner()
         val origin = currentOrigin()
@@ -303,3 +373,6 @@ private const val CACHE_MAX_VIDEOS = 500
 private const val CACHE_MAX_HISTORY_PAGES = 24
 private const val CATEGORIES_CACHE_TTL_MS = 5 * 60 * 1000L
 private const val HISTORY_CACHE_TTL_MS = 2 * 60 * 1000L
+
+/** The catalogue endpoint refuses a limit above 100. */
+private const val CATALOG_PAGE_LIMIT = 100

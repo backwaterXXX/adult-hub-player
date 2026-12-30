@@ -248,9 +248,13 @@ class LibraryChannelsTabTest {
         assertEquals(listOf(shortVideo, longVideo, midVideo), viewModel.uiState.value.channelsState.channelVideos)
 
         viewModel.setChannelSortMode(ChannelSortMode.LONGEST)
+        // A duration order is served by the catalogue, so the window is re-read; this fake has no
+        // catalogue session and falls back to the newest-first window sorted as it used to be.
+        advanceUntilIdle()
         assertEquals(listOf(longVideo, midVideo, shortVideo), viewModel.uiState.value.channelsState.channelVideos)
 
         viewModel.setChannelSortMode(ChannelSortMode.SHORTEST)
+        advanceUntilIdle()
         assertEquals(listOf(shortVideo, midVideo, longVideo), viewModel.uiState.value.channelsState.channelVideos)
     }
 
@@ -296,10 +300,12 @@ class LibraryChannelsTabTest {
         assertEquals(2, viewModel.uiState.value.channelsState.channelVideos.size)
 
         viewModel.setChannelDurationFilter(DurationFilter.SHORT)
+        advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.channelsState.channelVideos.size)
         assertEquals("v-1", viewModel.uiState.value.channelsState.channelVideos.first().id)
 
         viewModel.setChannelDurationFilter(DurationFilter.LONG)
+        advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.channelsState.channelVideos.size)
         assertEquals("v-2", viewModel.uiState.value.channelsState.channelVideos.first().id)
     }

@@ -31,7 +31,8 @@ val repositoryModule = module {
         val channelRepository = ChannelRepository(
             resolverApi = get(),
             accountScope = get(),
-            resolverOrigin = { settingsDataStore.getResolverBaseUrl() }
+            resolverOrigin = { settingsDataStore.getResolverBaseUrl() },
+            clientManager = get()
         )
         // Cached videos belong to one account and one resolver origin.
         scope.launch {

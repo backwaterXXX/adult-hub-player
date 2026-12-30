@@ -2,6 +2,7 @@ package com.adulthub.tv.data.api
 
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPersonRole
+import com.adulthub.tv.data.resolver.VideoDto
 
 private val legacyRecommendationReasons = mapOf(
     "Podobny tytuł" to "Similar title",
@@ -73,5 +74,39 @@ fun CatalogVideoItemDto.toTvItem(baseUrl: String = ""): TvItem {
         height = height,
         quality = quality,
         reasons = reasons.map(::normalizeRecommendationReason).filter { it.isNotBlank() }
+    )
+}
+
+/**
+ * A catalogue row in the shape the channel grid and the player already understand.
+ *
+ * The canonical identifier of a Telegram row is `telegram:` plus the provider
+ * reference, so stripping that prefix reproduces the `<channel>:<message>:<unique>`
+ * ref the resolver stream lookup and the watch-progress records are keyed by.
+ */
+internal fun CatalogVideoItemDto.toResolverVideo(baseUrl: String = ""): VideoDto {
+    val providerRef = if (id.startsWith("telegram:")) id.substringAfter("telegram:") else ""
+    val base = baseUrl.trimEnd('/')
+    val artwork = posterUrl?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        if (it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) || base.isEmpty()) {
+            it
+        } else {
+            "$base/${it.trimStart('/')}"
+        }
+    }
+    return VideoDto(
+        id = id,
+        provider = if (providerRef.isNotEmpty()) "telegram" else "catalog",
+        providerVideoId = providerRef,
+        title = title,
+        slug = providerRef.substringAfterLast(':'),
+        url = "",
+        thumbnail = artwork,
+        duration = durationSeconds.toDouble(),
+        performers = performers.map { it.name },
+        categories = categories,
+        published = releaseDate,
+        description = plot,
+        fileSizeBytes = fileSizeBytes
     )
 }
