@@ -483,7 +483,7 @@ class LibraryChannelsCatalogPagingTest {
             // A duration tie always breaks on the identifier, whichever way the sort runs.
             val ordered = when {
                 sort != "duration" -> selected
-                direction == "asc" -> selected.sortedWith(compareBy<VideoDto, Double> { it.duration }.thenBy { it.id })
+                direction == "asc" -> selected.sortedWith(compareBy<VideoDto> { it.duration }.thenBy { it.id })
                 else -> selected.sortedWith(compareByDescending<VideoDto> { it.duration }.thenBy { it.id })
             }
             val served = ordered.drop(offset).take(limit + 1)

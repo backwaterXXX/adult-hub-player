@@ -304,7 +304,7 @@ open class ChannelRepository(
                 maxDuration = maxDurationSeconds
             )
             if (!isCurrentRequest(owner, origin)) return@withContext Result.failure(StaleSessionException())
-            val baseUrl = clientManager?.currentServerUrl.orEmpty()
+            val baseUrl = clientManager.currentServerUrl.orEmpty()
             val mapped = response.items.map { it.toResolverVideo(baseUrl) }
             val deduped = mapped.distinctBy { it.providerVideoId.ifBlank { it.id } }
             cacheVideos(deduped)
