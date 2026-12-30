@@ -356,6 +356,16 @@ class TvBufferAdviceBindingTest {
         assertEquals(frozen.maxBufferMs, movable.maxBufferMs)
         assertEquals(frozen.playbackStartMs, movable.playbackStartMs)
         assertEquals(frozen.rebufferMs, movable.rebufferMs)
+
+        // The permission a player is built on is the source's, not the window's. Nothing is committed
+        // for a film yet when the first player is built, so a window asked at that moment says no even
+        // in a switched-on build, and a reader built only from it would never see the answer that
+        // describes this film.
+        val cold = newController(liveReserveEnabled = true)
+        assertNull(cold.windowFor(BufferProfile.STANDARD, EIGHT_MBPS))
+        assertTrue(cold.liveReserveAllowed)
+        assertFalse(inert.liveReserveAllowed)
+        assertFalse("a client that gets no advice gets no reader", NoTvBufferAdvice.liveReserveAllowed)
     }
 
     @Test

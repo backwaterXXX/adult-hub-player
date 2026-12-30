@@ -212,6 +212,14 @@ class PlayerManager(
                     _retryStatus.value = null
                     _errorMessage.value = null
                     metrics.onReadyLogged()
+                    // The backend binds advice to the stream it has served bytes on, so reaching ready
+                    // is the first moment an answer can describe the film being watched, and the ask
+                    // sent while it was being prepared can only be answered for some other stream.
+                    // Only a build with the live reserve reports this, and the source spends the
+                    // sighting on one ask for this film, so a box that reaches ready again after every
+                    // rebuffer does not ask again. The released path sends no request this site sent
+                    // before.
+                    if (bufferWindowSource.liveReserveAllowed) bufferWindowSource.noteStreamReady(liveBitrateBps())
                     val currentPos = exoPlayer.currentPosition
                     _currentPositionMs.value = currentPos
                     notifyPlayerPosition(currentPos)
@@ -322,9 +330,11 @@ class PlayerManager(
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         // Only a source that says so may revise a running player, and the wrapper can only ever ask
-        // for more material inside the bounds this control was built with. Without the flag the
-        // player holds the exact LoadControl this file shipped before the live path existed.
-        val reserveControl = if (bufferWindow.liveReserveAllowed) {
+        // for more material inside the bounds this control was built with. The permission is the
+        // source's and not the built window's: that window is frozen on the line above, while the
+        // advice that describes this film arrives during it. Without the flag the player holds the
+        // exact LoadControl this file shipped before the live path existed.
+        val reserveControl = if (bufferWindowSource.liveReserveAllowed) {
             TvAdaptiveLoadControl(
                 delegate = loadControl,
                 built = bufferWindow,

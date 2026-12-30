@@ -47,6 +47,16 @@ interface TvBufferWindowSource {
     fun windowFor(manual: BufferProfile, bitrateBps: Long?): TvBufferWindow?
 
     /**
+     * Whether a committed reserve may revise a player that is already running, and not only size the
+     * next one.
+     *
+     * The window a player is built with cannot answer this, because it is frozen at the moment of the
+     * build and the first answer that describes this film normally arrives after it. Asking the source
+     * is what lets advice that arrives mid-film reach the player that is pulling that film.
+     */
+    val liveReserveAllowed: Boolean get() = false
+
+    /**
      * A player is about to be built, so advice that arrives now is worth more than advice that
      * arrives after it. Implementations must not block the caller.
      */
@@ -57,6 +67,17 @@ interface TvBufferWindowSource {
      * may be due again. Implementations must not block the caller: the film starts regardless.
      */
     fun noteSourceBitrate(bitrateBps: Long?) = Unit
+
+    /**
+     * The player reached ready at [bitrateBps], so this film has bytes in flight under its own
+     * session.
+     *
+     * The backend binds an answer to a stream it has served bytes on, so this is the first moment a
+     * question can be answered about the film the viewer is watching rather than the last stream the
+     * server saw. Implementations must not block the caller, and may not spend a request every time
+     * the event repeats: ready fires again after every rebuffer.
+     */
+    fun noteStreamReady(bitrateBps: Long?) = Unit
 
     /**
      * Names the film the next player is for and the session its byte requests carry.
@@ -230,8 +251,18 @@ class TvBufferController(
     @Volatile
     private var lastOutcome: TvBufferRefresh? = null
 
-    /** The schedule of one session, and whether that server said it has no advice at all. */
-    private class Ask(var allowedAtMs: Long = 0L, var endpointSilent: Boolean = false)
+    /**
+     * The schedule of one session: whether a request is due yet, whether that server said it has no
+     * advice at all, and whether this film has an ask of its own still owed to it.
+     */
+    private class Ask(
+        var allowedAtMs: Long = 0L,
+        var endpointSilent: Boolean = false,
+        /** The film reached ready and the ask that sighting earned has not gone out yet. */
+        var awaitingReadyAsk: Boolean = false,
+        /** Whether this film has already been given the one ask its own bytes bought. */
+        var readyAskSpent: Boolean = false
+    )
 
     private fun askFor(key: String): Ask = synchronized(retryLock) {
         retries.getOrPut(key) {
@@ -251,11 +282,73 @@ class TvBufferController(
     }
 
     override fun noteSourceBitrate(bitrateBps: Long?) {
-        observedBitrateBps = bitrateBps?.takeIf { it > 0L && it < Long.MAX_VALUE / 4L }
+        rememberBitrate(bitrateBps)
         // The rate is what turns the reserve into bytes, and a new source is the moment the
         // server's own advice can change. The ask is queued and the caller returns on its own:
         // the film starts now either way.
         kick()
+    }
+
+    override fun noteStreamReady(bitrateBps: Long?) {
+        rememberBitrate(bitrateBps)
+        if (armReadyAsk()) kick()
+    }
+
+    private fun rememberBitrate(bitrateBps: Long?) {
+        observedBitrateBps = bitrateBps?.takeIf { it > 0L && it < Long.MAX_VALUE / 4L }
+    }
+
+    /**
+     * The schedule a ready sighting speaks for: this sign-in, the film being pulled, no commitment yet.
+     */
+    private fun readyAskKey(): String? {
+        if (!liveReserveEnabled) return null
+        val identity = sessionProvider() ?: return null
+        if (entry?.identity == identity) return null
+        return keyFor(identity, playbackScope?.itemId)
+    }
+
+    /**
+     * Books the one ask this film earns by having bytes in flight, and says whether it is still owed.
+     *
+     * Reaching ready repeats on every rebuffer, and a repeating event may not spend a request each
+     * time, so a film buys this ask once and never again; a film that already has advice does not
+     * need it at all.
+     */
+    private fun armReadyAsk(): Boolean {
+        val key = readyAskKey() ?: return false
+        return synchronized(retryLock) {
+            val ask = askFor(key)
+            if (ask.awaitingReadyAsk || ask.readyAskSpent) false
+            else {
+                ask.awaitingReadyAsk = true
+                true
+            }
+        }
+    }
+
+    /**
+     * Takes the booked ask for the request that is about to leave. Claimed only by a request that won
+     * the single-flight guard, so an ask already in flight when the film reached ready cannot spend
+     * the sighting it was sent before.
+     */
+    private fun claimReadyAsk(): Boolean {
+        val key = readyAskKey() ?: return false
+        return synchronized(retryLock) {
+            val ask = askFor(key)
+            if (!ask.awaitingReadyAsk) false
+            else {
+                ask.awaitingReadyAsk = false
+                ask.readyAskSpent = true
+                true
+            }
+        }
+    }
+
+    /** Whether a booked ask is still sitting unclaimed, so the caller may try to send it again. */
+    private fun readyAskOwed(): Boolean {
+        val key = readyAskKey() ?: return false
+        return synchronized(retryLock) { askFor(key).awaitingReadyAsk }
     }
 
     override fun notePlaybackScope(itemId: String?, playbackSessionId: String?) {
@@ -305,6 +398,8 @@ class TvBufferController(
             }
         }
     }
+
+    override val liveReserveAllowed: Boolean get() = liveReserveEnabled
 
     override fun windowFor(manual: BufferProfile, bitrateBps: Long?): TvBufferWindow? {
         val current = entry ?: return null
@@ -360,17 +455,23 @@ class TvBufferController(
      * that was already minutes old for the length of a backoff; an endpoint that answered "no
      * advice" is not, because asking again says the same thing.
      */
-    private fun due(now: Long, identity: SessionIdentity?): Boolean {
+    private fun due(now: Long, identity: SessionIdentity?, proven: Boolean = false): Boolean {
         if (identity == null) return false
         val current = entry?.takeIf { it.identity == identity }
         // The film the answer belongs to keeps its own schedule, so a commitment is refreshed on
         // its own clock and a new film can ask its own question at once.
-        return isDue(keyFor(identity, current?.itemId ?: playbackScope?.itemId), now, current)
+        return isDue(keyFor(identity, current?.itemId ?: playbackScope?.itemId), now, current, proven)
     }
 
-    private fun isDue(key: String, now: Long, current: Entry?): Boolean = synchronized(retryLock) {
+    private fun isDue(key: String, now: Long, current: Entry?, proven: Boolean): Boolean = synchronized(retryLock) {
         val ask = askFor(key)
-        now >= ask.allowedAtMs || (current != null && now - current.readAtMs > freshMs && !ask.endpointSilent)
+        // The ask a film earns by having bytes in flight is not held back by the wait its own earlier,
+        // unanswerable question brought on. That wait is five seconds precisely because a binding
+        // appears seconds after a player is prepared, and a healthy box reaches ready inside it — so
+        // without this the one question the backend *can* answer arrives during a cooldown that the
+        // question nobody could answer is responsible for.
+        proven || (ask.awaitingReadyAsk && current == null) || now >= ask.allowedAtMs ||
+            (current != null && now - current.readAtMs > freshMs && !ask.endpointSilent)
     }
 
     /**
@@ -379,19 +480,24 @@ class TvBufferController(
      */
     suspend fun refreshNow(): TvBufferRefresh {
         if (!fetching.compareAndSet(false, true)) return TvBufferRefresh.SKIPPED_IN_FLIGHT
+        val proven = claimReadyAsk()
         return try {
-            attempt()
+            attempt(proven)
         } finally {
             fetching.set(false)
+            // A booked ask that the single-flight guard turned away is not answered, only delayed: it
+            // goes out now that the request which held the guard has landed. One ask per film is the
+            // whole budget, and this takes it once, so it cannot repeat.
+            if (readyAskOwed()) kick()
         }
     }
 
-    private suspend fun attempt(): TvBufferRefresh {
+    private suspend fun attempt(proven: Boolean): TvBufferRefresh {
         val identity = sessionProvider()
         val now = clock()
         val outcome = when {
             identity == null -> TvBufferRefresh.SKIPPED_NO_SESSION
-            !due(now, identity) -> TvBufferRefresh.SKIPPED_COOLDOWN
+            !due(now, identity, proven) -> TvBufferRefresh.SKIPPED_COOLDOWN
             else -> fetch(identity, now)
         }
         lastOutcome = outcome
