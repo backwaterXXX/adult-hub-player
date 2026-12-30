@@ -105,9 +105,12 @@ internal fun filterPanelRetainedAnchor(
     cursor: FilterPanelCursor
 ): FilterPanelAnchor {
     val focusedRowId = cursor.rowId ?: return FilterPanelAnchor.None
-    if (rows.isEmpty()) return FilterPanelAnchor.Search
-    val index = rows.indexOfFirst { it.id == focusedRowId }
-    return FilterPanelAnchor.Row(if (index >= 0) index else cursor.rowIndex.coerceIn(0, rows.lastIndex))
+    return if (rows.isEmpty()) {
+        FilterPanelAnchor.Search
+    } else {
+        val index = rows.indexOfFirst { it.id == focusedRowId }
+        FilterPanelAnchor.Row(if (index >= 0) index else cursor.rowIndex.coerceIn(0, rows.lastIndex))
+    }
 }
 
 /** BACK closes the expanded search editor first, and only then the panel itself. */
