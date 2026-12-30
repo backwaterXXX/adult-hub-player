@@ -224,8 +224,7 @@ internal class ChannelsTabController(
         reloadChannelVideos(channel, reset = false)
     }
 
-    private fun usesServerOrderedSelection(filter: DurationFilter, mode: ChannelSortMode): Boolean =
-        filter != DurationFilter.ALL || mode != ChannelSortMode.LATEST
+    private fun usesServerOrderedSelection(filter: DurationFilter, mode: ChannelSortMode): Boolean = filter != DurationFilter.ALL || mode != ChannelSortMode.LATEST
 
     private fun ChannelsTabState.channelSelectionCleared(
         durationFilter: DurationFilter,
@@ -280,8 +279,7 @@ internal class ChannelsTabController(
     }
 
     /** The newest request wins here, so a second page waits for the one on the wire. */
-    private fun hasPagePending(state: ChannelsTabState): Boolean =
-        !state.hasMoreVideos || state.isLoadingMoreVideos || channelVideosJob?.isActive == true
+    private fun hasPagePending(state: ChannelsTabState): Boolean = !state.hasMoreVideos || state.isLoadingMoreVideos || channelVideosJob?.isActive == true
 
     private suspend fun requestCatalogPage(
         channelId: String,

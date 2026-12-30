@@ -498,8 +498,7 @@ class LibraryChannelsCatalogPagingTest {
             )
         }
 
-        private fun messageIdOf(video: VideoDto): Long =
-            video.providerVideoId.substringAfter(':').substringBefore(':').toLong()
+        private fun messageIdOf(video: VideoDto): Long = video.providerVideoId.substringAfter(':').substringBefore(':').toLong()
     }
 
     private data class CatalogRequest(
