@@ -1,14 +1,12 @@
 package com.adulthub.tv.ui.library
 
-/**
- * Focus rules of the docked catalog filter panel.
- *
- * The picker used to be a `Dialog`, which is a separate window: the D-pad request that opens it
- * could be issued before that window was attached, so the focus stayed in the grid and the viewer
- * could not reach the options at all. These are the decisions the panel makes about where the
- * remote cursor goes, written without Compose so `testTvDebugUnitTest` can drive them the same way
- * a remote drives the screen.
- */
+// Focus rules of the docked catalog filter panel.
+//
+// The picker used to be a `Dialog`, which is a separate window: the D-pad request that opens it
+// could be issued before that window was attached, so the focus stayed in the grid and the viewer
+// could not reach the options at all. These are the decisions the panel makes about where the
+// remote cursor goes, written without Compose so `testTvDebugUnitTest` can drive them the same way
+// a remote drives the screen.
 
 /** Which catalog list a filter button opens. */
 internal enum class CatalogFilter { GENRE, STUDIO, PERFORMER }
@@ -80,8 +78,7 @@ internal fun filterPanelVisibleChoices(choices: List<FilterChoice>, query: Strin
     return choices.filter { it.name.contains(query, ignoreCase = true) }
 }
 
-internal fun filterPanelShowsNoMatches(isLoading: Boolean, visibleChoiceCount: Int): Boolean =
-    !isLoading && visibleChoiceCount == 0
+internal fun filterPanelShowsNoMatches(isLoading: Boolean, visibleChoiceCount: Int): Boolean = !isLoading && visibleChoiceCount == 0
 
 /**
  * Anchor for the moment the panel opens: the entry that is already chosen when it is on the list,
@@ -114,8 +111,7 @@ internal fun filterPanelRetainedAnchor(
 }
 
 /** BACK closes the expanded search editor first, and only then the panel itself. */
-internal fun filterPanelBack(subOptionExpanded: Boolean): FilterPanelBack =
-    if (subOptionExpanded) FilterPanelBack.CLOSE_SUB_OPTION else FilterPanelBack.CLOSE_PANEL
+internal fun filterPanelBack(subOptionExpanded: Boolean): FilterPanelBack = if (subOptionExpanded) FilterPanelBack.CLOSE_SUB_OPTION else FilterPanelBack.CLOSE_PANEL
 
 /** The row id the panel highlights, matching the `null` means "no filter chosen" state. */
 internal fun filterPanelHighlightedRowId(selectedId: String?): String = selectedId ?: FILTER_PANEL_ALL_ROW_ID

@@ -22,8 +22,7 @@ class CatalogFilterPanelFocusTest {
         FilterChoice("g3", "Komedia")
     )
 
-    private fun rows(isLoading: Boolean = false, query: String = ""): List<FilterPanelRow> =
-        filterPanelRows(allLabel, filterPanelVisibleChoices(choices, query), isLoading)
+    private fun rows(isLoading: Boolean = false, query: String = ""): List<FilterPanelRow> = filterPanelRows(allLabel, filterPanelVisibleChoices(choices, query), isLoading)
 
     private fun anchoredIndex(rows: List<FilterPanelRow>, anchor: FilterPanelAnchor): Int {
         val index = (anchor as FilterPanelAnchor.Row).rowIndex
