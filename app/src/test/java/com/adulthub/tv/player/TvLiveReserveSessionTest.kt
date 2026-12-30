@@ -411,7 +411,7 @@ class TvLiveReserveSessionTest {
             } else {
                 val pressure = if (squeezedSession) "\"memory_pressure\": 1.0, " else ""
                 val reason = if (squeezedSession) "memory_pressure" else "throughput"
-                """{"target_buffer_seconds": ${bound.second}, "reason": "$reason", ${pressure}"advice_scope": "session", "advice_bound": true, "advice_item_id": "${bound.first}"}"""
+                """{"target_buffer_seconds": ${bound.second}, "reason": "$reason", $pressure"advice_scope": "session", "advice_bound": true, "advice_item_id": "${bound.first}"}"""
             }
             return json.decodeFromString(PlaybackCapabilitiesDto.serializer(), """{"adaptive_buffering": $body}""")
         }
