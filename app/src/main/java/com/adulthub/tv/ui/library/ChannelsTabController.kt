@@ -254,72 +254,98 @@ internal class ChannelsTabController(
         }
     }
 
-    /**
-     * Adds a page the server selected and ordered. [onNeedsMore] is called when the page
-     * produced no visible videos but more pages exist, so the caller can request the next one.
-     */
+    /** Adds a page the server selected and ordered. */
     private fun loadCatalogPage(channel: TvChannel, reset: Boolean, autoFetchEmptyAttempts: Int) {
-        val currentState = uiState.value.channelsState
-        if (!reset && (!currentState.hasMoreVideos || currentState.isLoadingMoreVideos || currentState.isLoadingVideos || channelVideosJob?.isActive == true)) return
+        val channelsState = uiState.value.channelsState
+        if (!reset && (hasPagePending(channelsState) || channelsState.isLoadingVideos)) return
         if (reset) channelVideosJob?.cancel()
 
         val generation = ++channelVideosGeneration
         channelVideosJob = scope.launch {
             uiState.update { state -> state.withChannelVideosLoading(channel, reset) }
-            val settings = uiState.value.channelsState
-            if (settings.selectedChannel?.id != channel.id) return@launch
-            val requestedOffset = if (reset) 0 else settings.nextCatalogOffset ?: 0
-            val (windowMin, windowMax) = channelDurationWindowSeconds(settings.durationFilter)
-            // A shortest-first list has nothing to say about films whose length is unknown,
-            // and the server would rank them above every film it does know.
-            val minSeconds = if (settings.sortMode == ChannelSortMode.SHORTEST) {
-                (windowMin ?: 0).coerceAtLeast(1)
-            } else {
-                windowMin
-            }
-            val pageResult = channelRepository.getChannelCatalogPage(
-                channelId = channel.id,
-                offset = requestedOffset,
-                limit = CHANNEL_CATALOG_PAGE_SIZE,
-                sort = settings.sortMode.catalogSort,
-                direction = settings.sortMode.catalogDirection,
-                minDurationSeconds = minSeconds,
-                maxDurationSeconds = windowMax
-            )
+            val snapshot = uiState.value.channelsState
+            if (snapshot.selectedChannel?.id != channel.id) return@launch
+
+            val requestedOffset = if (reset) 0 else snapshot.nextCatalogOffset ?: 0
+            val pageResult = requestCatalogPage(channel.id, snapshot, requestedOffset)
             if (generation != channelVideosGeneration) return@launch
 
             if (pageResult.isFailure && reset) {
-                // The catalogue cannot answer, so the newest-first history serves the channel
-                // with the filters applied to its window, exactly as it did before.
-                uiState.update { state ->
-                    if (state.channelsState.selectedChannel?.id != channel.id) return@update state
-                    state.copy(
-                        channelsState = state.channelsState.copy(
-                            serverOrderedVideos = false,
-                            nextCatalogOffset = null,
-                            hasMoreVideos = false,
-                            nextOffsetId = null
-                        )
-                    )
-                }
                 channelVideosJob = null
-                loadHistoryPage(channel, reset = true, autoFetchEmptyAttempts = autoFetchEmptyAttempts)
+                fallBackToHistory(channel, autoFetchEmptyAttempts)
                 return@launch
             }
+            applyCatalogPage(channel, pageResult, requestedOffset, reset, generation, autoFetchEmptyAttempts)
+        }
+    }
 
-            var shouldAutoFetch = false
-            uiState.update { state ->
-                if (state.channelsState.selectedChannel?.id != channel.id) return@update state
-                if (generation != channelVideosGeneration) return@update state
-                pageResult.fold(
-                    onSuccess = { page -> state.withCatalogPage(page, requestedOffset, reset, autoFetchEmptyAttempts) { shouldAutoFetch = true } },
-                    onFailure = { error -> state.withCatalogPageFailure(error, reset) }
+    /** The newest request wins here, so a second page waits for the one on the wire. */
+    private fun hasPagePending(state: ChannelsTabState): Boolean =
+        !state.hasMoreVideos || state.isLoadingMoreVideos || channelVideosJob?.isActive == true
+
+    private suspend fun requestCatalogPage(
+        channelId: String,
+        snapshot: ChannelsTabState,
+        requestedOffset: Int
+    ): Result<ChannelCatalogPage> {
+        val (windowMin, windowMax) = channelDurationWindowSeconds(snapshot.durationFilter)
+        // A shortest-first list has nothing to say about films whose length is unknown, and the
+        // server would rank them above every film it does know.
+        val minSeconds = if (snapshot.sortMode == ChannelSortMode.SHORTEST) {
+            (windowMin ?: 0).coerceAtLeast(1)
+        } else {
+            windowMin
+        }
+        return channelRepository.getChannelCatalogPage(
+            channelId = channelId,
+            offset = requestedOffset,
+            limit = CHANNEL_CATALOG_PAGE_SIZE,
+            sort = snapshot.sortMode.catalogSort,
+            direction = snapshot.sortMode.catalogDirection,
+            minDurationSeconds = minSeconds,
+            maxDurationSeconds = windowMax
+        )
+    }
+
+    /**
+     * The catalogue cannot answer, so the newest-first history serves the channel with the
+     * filters applied to its window, exactly as it did before.
+     */
+    private fun fallBackToHistory(channel: TvChannel, autoFetchEmptyAttempts: Int) {
+        uiState.update { state ->
+            if (state.channelsState.selectedChannel?.id != channel.id) return@update state
+            state.copy(
+                channelsState = state.channelsState.copy(
+                    serverOrderedVideos = false,
+                    nextCatalogOffset = null,
+                    hasMoreVideos = false,
+                    nextOffsetId = null
                 )
-            }
-            if (shouldAutoFetch) {
-                channelVideosJob = null
-                loadCatalogPage(channel, reset = false, autoFetchEmptyAttempts = autoFetchEmptyAttempts + 1)
-            }
+            )
+        }
+        loadHistoryPage(channel, reset = true, autoFetchEmptyAttempts = autoFetchEmptyAttempts)
+    }
+
+    private fun applyCatalogPage(
+        channel: TvChannel,
+        pageResult: Result<ChannelCatalogPage>,
+        requestedOffset: Int,
+        reset: Boolean,
+        generation: Long,
+        autoFetchEmptyAttempts: Int
+    ) {
+        var shouldAutoFetch = false
+        uiState.update { state ->
+            if (generation != channelVideosGeneration) return@update state
+            if (state.channelsState.selectedChannel?.id != channel.id) return@update state
+            pageResult.fold(
+                onSuccess = { page -> state.withCatalogPage(page, requestedOffset, reset, autoFetchEmptyAttempts) { shouldAutoFetch = true } },
+                onFailure = { error -> state.withCatalogPageFailure(error, reset) }
+            )
+        }
+        if (shouldAutoFetch) {
+            channelVideosJob = null
+            loadCatalogPage(channel, reset = false, autoFetchEmptyAttempts = autoFetchEmptyAttempts + 1)
         }
     }
 
@@ -367,8 +393,7 @@ internal class ChannelsTabController(
     )
 
     private fun loadHistoryPage(channel: TvChannel, reset: Boolean = true, autoFetchEmptyAttempts: Int = 0) {
-        val currentState = uiState.value.channelsState
-        if (!reset && (!currentState.hasMoreVideos || currentState.isLoadingMoreVideos || channelVideosJob?.isActive == true)) return
+        if (!reset && hasPagePending(uiState.value.channelsState)) return
         if (reset) channelVideosJob?.cancel()
 
         val generation = ++channelVideosGeneration
@@ -391,19 +416,31 @@ internal class ChannelsTabController(
                 ?.let { channelRepository.getCategoryVideos(channelId = channel.id) }
             if (generation != channelVideosGeneration) return@launch
 
-            var shouldAutoFetch = false
-            uiState.update { state ->
-                if (state.channelsState.selectedChannel?.id != channel.id) return@update state
-                if (generation != channelVideosGeneration) return@update state
-                historyResult.fold(
-                    onSuccess = { page -> state.withHistoryPage(page, reset, currentOffset, autoFetchEmptyAttempts) { shouldAutoFetch = true } },
-                    onFailure = { error -> state.withHistoryFailure(error, reset, fallbackResult) }
-                )
-            }
-            if (shouldAutoFetch) {
-                channelVideosJob = null
-                loadHistoryPage(channel, reset = false, autoFetchEmptyAttempts = autoFetchEmptyAttempts + 1)
-            }
+            applyHistoryPage(channel, historyResult, fallbackResult, currentOffset, reset, generation, autoFetchEmptyAttempts)
+        }
+    }
+
+    private fun applyHistoryPage(
+        channel: TvChannel,
+        historyResult: Result<ChannelHistoryPage>,
+        fallbackResult: Result<List<VideoDto>>?,
+        currentOffset: Long?,
+        reset: Boolean,
+        generation: Long,
+        autoFetchEmptyAttempts: Int
+    ) {
+        var shouldAutoFetch = false
+        uiState.update { state ->
+            if (generation != channelVideosGeneration) return@update state
+            if (state.channelsState.selectedChannel?.id != channel.id) return@update state
+            historyResult.fold(
+                onSuccess = { page -> state.withHistoryPage(page, reset, currentOffset, autoFetchEmptyAttempts) { shouldAutoFetch = true } },
+                onFailure = { error -> state.withHistoryFailure(error, reset, fallbackResult) }
+            )
+        }
+        if (shouldAutoFetch) {
+            channelVideosJob = null
+            loadHistoryPage(channel, reset = false, autoFetchEmptyAttempts = autoFetchEmptyAttempts + 1)
         }
     }
 
