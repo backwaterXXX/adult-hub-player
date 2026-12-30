@@ -30,6 +30,12 @@ class TvInlineEditState internal constructor(
         isEditing = true
     }
 
+    /** Collapses the editor back to the display text, for a remote that asks to go back first. */
+    fun stopEditing() {
+        editorHadFocus = false
+        isEditing = false
+    }
+
     fun onEditorFocusChanged(isFocused: Boolean) {
         if (isFocused) {
             editorHadFocus = true

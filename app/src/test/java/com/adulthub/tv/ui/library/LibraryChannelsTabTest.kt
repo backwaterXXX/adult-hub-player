@@ -6,6 +6,7 @@ import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.model.ChannelSortMode
 import com.adulthub.tv.data.model.DurationFilter
 import com.adulthub.tv.data.model.TvChannel
+import com.adulthub.tv.data.repository.ChannelCatalogPage
 import com.adulthub.tv.data.repository.ChannelHistoryPage
 import com.adulthub.tv.data.repository.ChannelRepository
 import com.adulthub.tv.data.repository.LibraryRepository
@@ -248,9 +249,13 @@ class LibraryChannelsTabTest {
         assertEquals(listOf(shortVideo, longVideo, midVideo), viewModel.uiState.value.channelsState.channelVideos)
 
         viewModel.setChannelSortMode(ChannelSortMode.LONGEST)
+        // A duration order is served by the catalogue, so the window is re-read; this fake has no
+        // catalogue session and falls back to the newest-first window sorted as it used to be.
+        advanceUntilIdle()
         assertEquals(listOf(longVideo, midVideo, shortVideo), viewModel.uiState.value.channelsState.channelVideos)
 
         viewModel.setChannelSortMode(ChannelSortMode.SHORTEST)
+        advanceUntilIdle()
         assertEquals(listOf(shortVideo, midVideo, longVideo), viewModel.uiState.value.channelsState.channelVideos)
     }
 
@@ -296,10 +301,12 @@ class LibraryChannelsTabTest {
         assertEquals(2, viewModel.uiState.value.channelsState.channelVideos.size)
 
         viewModel.setChannelDurationFilter(DurationFilter.SHORT)
+        advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.channelsState.channelVideos.size)
         assertEquals("v-1", viewModel.uiState.value.channelsState.channelVideos.first().id)
 
         viewModel.setChannelDurationFilter(DurationFilter.LONG)
+        advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.channelsState.channelVideos.size)
         assertEquals("v-2", viewModel.uiState.value.channelsState.channelVideos.first().id)
     }
@@ -327,5 +334,17 @@ class LibraryChannelsTabTest {
             categoryVideoRequests++
             return categoryVideosResult
         }
+
+        // A duration filter or order asks the catalogue first. This fake has no catalogue client,
+        // so the answer is the failure the controller falls back from, on the test dispatcher.
+        override suspend fun getChannelCatalogPage(
+            channelId: String,
+            offset: Int,
+            limit: Int,
+            sort: String,
+            direction: String,
+            minDurationSeconds: Int?,
+            maxDurationSeconds: Int?
+        ): Result<ChannelCatalogPage> = Result.failure(UnsupportedOperationException("no catalogue client in this fake"))
     }
 }

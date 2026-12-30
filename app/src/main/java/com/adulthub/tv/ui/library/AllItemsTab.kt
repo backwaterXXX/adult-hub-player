@@ -50,14 +50,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -111,10 +109,11 @@ fun AllItemsTab(
     val filterPanelFirstFocusRequester = remember { FocusRequester() }
     val gridFocusRequester = remember { FocusRequester() }
     val pickerFocusRequesters = remember { CatalogFilter.entries.associateWith { FocusRequester() } }
-    var filterPanelHasFocus by remember { mutableStateOf(false) }
-    var filterPanelHadFocus by remember { mutableStateOf(false) }
-    var restoreFocusToFiltersButton by remember { mutableStateOf(false) }
-    var lastOpenedPicker by remember { mutableStateOf<CatalogFilter?>(null) }
+    // Every hand-over of the D-pad is armed by the action that needs it and served when the target
+    // node is on screen, so nothing here depends on how long a television takes to recompose.
+    var focusFilterPanel by remember { mutableStateOf(false) }
+    var returnFocusToFiltersButton by remember { mutableStateOf(false) }
+    var pickerAwaitingFocus by remember { mutableStateOf<CatalogFilter?>(null) }
     val gridState = rememberLazyGridState()
     val focusRequesterMap = remember { mutableMapOf<String, FocusRequester>() }
     // Drop requesters of items that left the list, but keep the ones still
@@ -128,51 +127,18 @@ fun AllItemsTab(
         !(state.errorMessage != null && state.items.isEmpty()) &&
         state.items.isNotEmpty()
 
+    val closeFilterPicker: () -> Unit = {
+        filterPicker?.let { closed ->
+            // Handing the D-pad back has to wait for the panel to be on screen again; the option
+            // list hid its buttons, and a request issued now would be dropped.
+            if (filtersOpen) pickerAwaitingFocus = closed
+        }
+        filterPicker = null
+    }
+
     BackHandler(enabled = filtersOpen && filterPicker == null) {
-        restoreFocusToFiltersButton = true
+        returnFocusToFiltersButton = true
         filtersOpen = false
-    }
-
-    LaunchedEffect(filtersOpen) {
-        if (filtersOpen) {
-            filterPanelHadFocus = false
-            restoreFocusToFiltersButton = false
-            runCatching { filterPanelFirstFocusRequester.requestFocus() }
-        } else {
-            filterPanelHasFocus = false
-            filterPanelHadFocus = false
-            if (restoreFocusToFiltersButton) {
-                restoreFocusToFiltersButton = false
-                runCatching { filtersButtonFocusRequester.requestFocus() }
-            }
-        }
-    }
-
-    LaunchedEffect(filterPicker) {
-        if (filterPicker != null) {
-            lastOpenedPicker = filterPicker
-        } else {
-            val closedPicker = lastOpenedPicker
-            if (closedPicker != null) {
-                lastOpenedPicker = null
-                if (filtersOpen) {
-                    // Prevent the 80ms focus-loss timeout from closing the overlay while
-                    // focus transitions back from the dismissed Dialog window.
-                    filterPanelHadFocus = false
-                    val targetRequester = pickerFocusRequesters[closedPicker]
-                        ?: filterPanelFirstFocusRequester
-                    runCatching { targetRequester.requestFocus() }
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(filtersOpen, filterPanelHasFocus, filterPanelHadFocus, filterPicker) {
-        if (filtersOpen && filterPanelHadFocus && !filterPanelHasFocus && filterPicker == null) {
-            // Brief grace period avoids closing during the 1-frame FilterToggleButton swap.
-            delay(80L)
-            filtersOpen = false
-        }
     }
     val activeFilterCount = listOf(
         state.favoritesOnly,
@@ -223,22 +189,29 @@ fun AllItemsTab(
             } else {
                 stringResource(R.string.library_filters_button)
             }
+            val filtersButtonModifier = Modifier
+                .height(36.dp)
+                .focusRequester(filtersButtonFocusRequester)
+                .focusOnAttach(
+                    filtersButtonFocusRequester,
+                    armed = returnFocusToFiltersButton,
+                    onServed = { returnFocusToFiltersButton = false }
+                )
+            val toggleFilters: () -> Unit = {
+                if (filtersOpen) {
+                    returnFocusToFiltersButton = true
+                    filtersOpen = false
+                } else {
+                    focusFilterPanel = true
+                    filtersOpen = true
+                }
+            }
             if (filtersOpen || activeFilterCount > 0) {
-                TvPrimaryButton(
-                    onClick = { filtersOpen = !filtersOpen },
-                    modifier = Modifier
-                        .height(36.dp)
-                        .focusRequester(filtersButtonFocusRequester)
-                ) {
+                TvPrimaryButton(onClick = toggleFilters, modifier = filtersButtonModifier) {
                     Text(text = filtersLabel, fontSize = 12.sp)
                 }
             } else {
-                TvSecondaryButton(
-                    onClick = { filtersOpen = !filtersOpen },
-                    modifier = Modifier
-                        .height(36.dp)
-                        .focusRequester(filtersButtonFocusRequester)
-                ) {
+                TvSecondaryButton(onClick = toggleFilters, modifier = filtersButtonModifier) {
                     Text(text = filtersLabel, fontSize = 12.sp)
                 }
             }
@@ -307,145 +280,115 @@ fun AllItemsTab(
             }
         }
 
-        filterPicker?.let { picker ->
-            val options = when (picker) {
-                CatalogFilter.GENRE -> state.genres.map { FilterChoice(it.id, it.name) }
-                CatalogFilter.STUDIO -> state.studios.map { FilterChoice(it.id, it.name) }
-                CatalogFilter.PERFORMER -> state.performers.map { FilterChoice(it.id, it.name) }
-            }
-            val selectedId = when (picker) {
-                CatalogFilter.GENRE -> state.selectedGenre?.id
-                CatalogFilter.STUDIO -> state.selectedStudio?.id
-                CatalogFilter.PERFORMER -> state.selectedPerformer?.id
-            }
-            val isLoading = when (picker) {
-                CatalogFilter.GENRE -> state.isLoadingGenres
-                CatalogFilter.STUDIO -> state.isLoadingStudios
-                CatalogFilter.PERFORMER -> state.isLoadingPerformers
-            }
-            CatalogFilterDialog(
-                title = stringResource(
-                    when (picker) {
-                        CatalogFilter.GENRE -> R.string.library_choose_genre
-                        CatalogFilter.STUDIO -> R.string.library_choose_studio
-                        CatalogFilter.PERFORMER -> R.string.library_choose_performer
-                    }
-                ),
-                options = options,
-                selectedId = selectedId,
-                isLoading = isLoading,
-                onDismiss = { filterPicker = null },
-                onSelect = { id ->
-                    when (picker) {
-                        CatalogFilter.GENRE -> onSelectGenre(state.genres.firstOrNull { it.id == id })
-                        CatalogFilter.STUDIO -> onSelectStudio(state.studios.firstOrNull { it.id == id })
-                        CatalogFilter.PERFORMER -> onSelectPerformer(state.performers.firstOrNull { it.id == id })
-                    }
-                    filterPicker = null
-                }
-            )
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                when {
-                    state.isLoading -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            LoadingIndicator(message = stringResource(R.string.library_loading_movies))
-                        }
-                    }
-
-                    state.errorMessage != null && state.items.isEmpty() -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            ErrorMessage(
-                                message = state.errorMessage,
-                                onRetry = onRetry,
-                                modifier = Modifier.fillMaxWidth(0.5f)
-                            )
-                        }
-                    }
-
-                    state.isEmpty -> {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (isRandom) R.string.library_random_empty else R.string.library_no_movies_matching_filters
-                                ),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = TextSecondary
-                            )
-                            // A filter can empty every loaded page while later pages still
-                            // match, so the way forward stays reachable from an empty grid.
-                            if (state.hasMore) {
-                                TvSecondaryButton(
-                                    onClick = onLoadMore,
-                                    modifier = Modifier.padding(top = 16.dp).height(44.dp)
-                                ) {
-                                    Text(text = stringResource(R.string.library_load_more_movies))
-                                }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        state.isLoading -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LoadingIndicator(message = stringResource(R.string.library_loading_movies))
                             }
                         }
-                    }
 
-                    else -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(4),
-                            state = gridState,
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .focusRequester(gridFocusRequester)
-                                .focusRestorer()
-                        ) {
-                            items(
-                                items = state.items,
-                                key = { it.id }
-                            ) { item ->
-                                val requester = remember(item.id) {
-                                    focusRequesterMap.getOrPut(item.id) { FocusRequester() }
-                                }
-                                MovieCard(
-                                    item = item,
-                                    imageUrl = getImageUrl(item),
-                                    onClick = { onMovieClick(item) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(requester)
+                        state.errorMessage != null && state.items.isEmpty() -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ErrorMessage(
+                                    message = state.errorMessage,
+                                    onRetry = onRetry,
+                                    modifier = Modifier.fillMaxWidth(0.5f)
                                 )
                             }
+                        }
 
-                            // Manual pagination is deliberate on TV: an auto-appending grid would
-                            // move the viewer's D-pad position while they browse, so the focusable
-                            // "load more" tile is the explicit next step. Mobile keeps its own
-                            // manual "Load more" button in the same spirit.
-                            if (state.hasMore) {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
-                                    Box(
+                        state.isEmpty -> {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (isRandom) R.string.library_random_empty else R.string.library_no_movies_matching_filters
+                                    ),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = TextSecondary
+                                )
+                                // A filter can empty every loaded page while later pages still
+                                // match, so the way forward stays reachable from an empty grid.
+                                if (state.hasMore) {
+                                    TvSecondaryButton(
+                                        onClick = onLoadMore,
+                                        modifier = Modifier.padding(top = 16.dp).height(44.dp)
+                                    ) {
+                                        Text(text = stringResource(R.string.library_load_more_movies))
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            LazyVerticalGrid(
+                                // The panel is part of the layout, so the grid keeps its readable
+                                // card width by giving up a column instead of being covered up.
+                                columns = GridCells.Fixed(filterPanelGridColumns(filterPicker != null)),
+                                state = gridState,
+                                contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .focusRequester(gridFocusRequester)
+                                    .focusRestorer()
+                            ) {
+                                items(
+                                    items = state.items,
+                                    key = { it.id }
+                                ) { item ->
+                                    val requester = remember(item.id) {
+                                        focusRequesterMap.getOrPut(item.id) { FocusRequester() }
+                                    }
+                                    MovieCard(
+                                        item = item,
+                                        imageUrl = getImageUrl(item),
+                                        onClick = { onMovieClick(item) },
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 24.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (state.isLoadingMore) {
-                                            LoadingIndicator(message = stringResource(R.string.library_loading_more_movies))
-                                        } else {
-                                            TvSecondaryButton(
-                                                onClick = onLoadMore,
-                                                modifier = Modifier.height(44.dp)
-                                            ) {
-                                                Text(text = stringResource(R.string.library_load_more_movies))
+                                            .focusRequester(requester)
+                                    )
+                                }
+
+                                // Manual pagination is deliberate on TV: an auto-appending grid would
+                                // move the viewer's D-pad position while they browse, so the focusable
+                                // "load more" tile is the explicit next step. Mobile keeps its own
+                                // manual "Load more" button in the same spirit.
+                                if (state.hasMore) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 24.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (state.isLoadingMore) {
+                                                LoadingIndicator(message = stringResource(R.string.library_loading_more_movies))
+                                            } else {
+                                                TvSecondaryButton(
+                                                    onClick = onLoadMore,
+                                                    modifier = Modifier.height(44.dp)
+                                                ) {
+                                                    Text(text = stringResource(R.string.library_load_more_movies))
+                                                }
                                             }
                                         }
                                     }
@@ -454,61 +397,126 @@ fun AllItemsTab(
                         }
                     }
                 }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = filtersOpen && filterPicker == null,
+                    enter = fadeIn() + slideInHorizontally { -it / 3 },
+                    exit = fadeOut() + slideOutHorizontally { -it / 3 },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .zIndex(1f)
+                ) {
+                    AllItemsSideFilterPanel(
+                        state = state,
+                        firstFocusRequester = filterPanelFirstFocusRequester,
+                        pickerFocusRequesters = pickerFocusRequesters,
+                        focusFirstControl = focusFilterPanel,
+                        onFocusFirstServed = { focusFilterPanel = false },
+                        pickerToFocus = pickerAwaitingFocus,
+                        onPickerFocusServed = { pickerAwaitingFocus = null },
+                        onExitDirection = { direction ->
+                            when (direction) {
+                                FocusDirection.Up -> {
+                                    returnFocusToFiltersButton = true
+                                    filtersOpen = false
+                                    true
+                                }
+
+                                FocusDirection.Right -> {
+                                    if (hasGridItems) {
+                                        filtersOpen = false
+                                        runCatching { gridFocusRequester.requestFocus() }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+
+                                FocusDirection.Left, FocusDirection.Down -> true
+
+                                else -> false
+                            }
+                        },
+                        onToggleFavorites = onToggleFavorites,
+                        onToggleUnwatched = onToggleUnwatched,
+                        onSelectQuality = onSelectQuality,
+                        onDurationFilterChange = onDurationFilterChange,
+                        onOpenPicker = { picker ->
+                            when (picker) {
+                                CatalogFilter.GENRE -> onLoadGenres()
+                                CatalogFilter.STUDIO -> onLoadStudios()
+                                CatalogFilter.PERFORMER -> onLoadPerformers()
+                            }
+                            filterPicker = picker
+                        }
+                    )
+                }
             }
 
-            androidx.compose.animation.AnimatedVisibility(
-                visible = filtersOpen,
-                enter = fadeIn() + slideInHorizontally { -it / 3 },
-                exit = fadeOut() + slideOutHorizontally { -it / 3 },
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .zIndex(1f)
-            ) {
-                AllItemsSideFilterPanel(
+            filterPicker?.let { picker ->
+                FilterPickerPanel(
+                    picker = picker,
                     state = state,
-                    firstFocusRequester = filterPanelFirstFocusRequester,
-                    pickerFocusRequesters = pickerFocusRequesters,
-                    onFocusChanged = { hasFocus ->
-                        filterPanelHasFocus = hasFocus
-                        if (hasFocus) filterPanelHadFocus = true
-                    },
-                    onExitDirection = { direction ->
-                        when (direction) {
-                            FocusDirection.Up -> {
-                                restoreFocusToFiltersButton = true
-                                filtersOpen = false
-                                true
-                            }
-
-                            FocusDirection.Right -> {
-                                if (hasGridItems) {
-                                    filtersOpen = false
-                                    runCatching { gridFocusRequester.requestFocus() }
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-
-                            FocusDirection.Left, FocusDirection.Down -> true
-
-                            else -> false
-                        }
-                    },
-                    onToggleFavorites = onToggleFavorites,
-                    onToggleUnwatched = onToggleUnwatched,
-                    onSelectQuality = onSelectQuality,
-                    onDurationFilterChange = onDurationFilterChange,
-                    onOpenPicker = { picker ->
-                        when (picker) {
-                            CatalogFilter.GENRE -> onLoadGenres()
-                            CatalogFilter.STUDIO -> onLoadStudios()
-                            CatalogFilter.PERFORMER -> onLoadPerformers()
-                        }
-                        filterPicker = picker
-                    }
+                    onDismiss = closeFilterPicker,
+                    onSelectGenre = onSelectGenre,
+                    onSelectStudio = onSelectStudio,
+                    onSelectPerformer = onSelectPerformer
                 )
             }
         }
     }
+}
+
+/**
+ * The option list of one catalog filter, docked beside the grid instead of floating over it.
+ *
+ * Only the placement changed: the labels, the option values and the immediate-apply behaviour of the
+ * window it replaces are untouched.
+ */
+@Composable
+private fun FilterPickerPanel(
+    picker: CatalogFilter,
+    state: AllItemsTabState,
+    onDismiss: () -> Unit,
+    onSelectGenre: (TvCategory?) -> Unit,
+    onSelectStudio: (TvStudio?) -> Unit,
+    onSelectPerformer: (TvPerson?) -> Unit
+) {
+    val options = when (picker) {
+        CatalogFilter.GENRE -> state.genres.map { FilterChoice(it.id, it.name) }
+        CatalogFilter.STUDIO -> state.studios.map { FilterChoice(it.id, it.name) }
+        CatalogFilter.PERFORMER -> state.performers.map { FilterChoice(it.id, it.name) }
+    }
+    val selectedId = when (picker) {
+        CatalogFilter.GENRE -> state.selectedGenre?.id
+        CatalogFilter.STUDIO -> state.selectedStudio?.id
+        CatalogFilter.PERFORMER -> state.selectedPerformer?.id
+    }
+    val isLoading = when (picker) {
+        CatalogFilter.GENRE -> state.isLoadingGenres
+        CatalogFilter.STUDIO -> state.isLoadingStudios
+        CatalogFilter.PERFORMER -> state.isLoadingPerformers
+    }
+    CatalogFilterPanel(
+        title = stringResource(
+            when (picker) {
+                CatalogFilter.GENRE -> R.string.library_choose_genre
+                CatalogFilter.STUDIO -> R.string.library_choose_studio
+                CatalogFilter.PERFORMER -> R.string.library_choose_performer
+            }
+        ),
+        options = options,
+        selectedId = selectedId,
+        isLoading = isLoading,
+        onDismiss = onDismiss,
+        onSelect = { id ->
+            when (picker) {
+                CatalogFilter.GENRE -> onSelectGenre(state.genres.firstOrNull { it.id == id })
+                CatalogFilter.STUDIO -> onSelectStudio(state.studios.firstOrNull { it.id == id })
+                CatalogFilter.PERFORMER -> onSelectPerformer(state.performers.firstOrNull { it.id == id })
+            }
+            onDismiss()
+        },
+        modifier = Modifier.fillMaxHeight()
+    )
 }

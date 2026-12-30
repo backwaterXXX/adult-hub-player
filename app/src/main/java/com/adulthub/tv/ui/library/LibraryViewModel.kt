@@ -163,20 +163,9 @@ class LibraryViewModel(
         }
         viewModelScope.launch {
             settings.channelSortMode.distinctUntilChanged().collect { mode ->
-                _uiState.update { state ->
-                    val sorted = applyChannelFilters(
-                        state.channelsState.rawChannelVideos,
-                        state.channelsState.durationFilter,
-                        state.channelsState.excludedTags,
-                        mode
-                    )
-                    state.copy(
-                        channelsState = state.channelsState.copy(
-                            sortMode = mode,
-                            channelVideos = sorted
-                        )
-                    )
-                }
+                // The controller rebuilds the window: a selection the server ordered cannot
+                // be re-sorted here without putting a later page's film back in front.
+                channelsTab.onChannelSortModeChanged(mode)
             }
         }
         viewModelScope.launch {
@@ -184,7 +173,6 @@ class LibraryViewModel(
                 _uiState.update { state ->
                     val allState = state.allState
                     val randomState = state.randomState
-                    val cs = state.channelsState
                     val allFiltered = applyAllItemsFilters(
                         allState.rawItems,
                         allState.durationFilter,
@@ -192,13 +180,12 @@ class LibraryViewModel(
                         allState.unwatchedOnly
                     )
                     val randomFiltered = applyAllItemsFilters(randomState.rawItems, randomState.durationFilter, excluded, randomState.unwatchedOnly)
-                    val chFiltered = applyChannelFilters(cs.rawChannelVideos, cs.durationFilter, excluded, cs.sortMode)
                     state.copy(
                         allState = allState.copy(excludedTags = excluded, items = allFiltered),
-                        randomState = randomState.copy(excludedTags = excluded, items = randomFiltered),
-                        channelsState = cs.copy(excludedTags = excluded, channelVideos = chFiltered)
+                        randomState = randomState.copy(excludedTags = excluded, items = randomFiltered)
                     )
                 }
+                channelsTab.onChannelExcludedTagsChanged(excluded)
             }
         }
         viewModelScope.launch {

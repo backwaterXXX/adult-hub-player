@@ -138,6 +138,14 @@ data class ChannelsTabState(
     val isLoadingMoreVideos: Boolean = false,
     val hasMoreVideos: Boolean = false,
     val nextOffsetId: Long? = null,
+    /**
+     * True while the grid shows a catalogue selection the server filtered and ordered.
+     * Such a list is never re-sorted locally: re-ordering the fetched window would put
+     * a film that belongs to a later page back in front of the viewer.
+     */
+    val serverOrderedVideos: Boolean = false,
+    /** Offset of the next catalogue page, advanced by the records the server returned. */
+    val nextCatalogOffset: Int? = null,
     val totalMessageCount: Int = 0,
     val channelVideosError: String? = null,
     val resolverBaseUrl: String = SettingsDataStore.DEFAULT_RESOLVER_URL,
