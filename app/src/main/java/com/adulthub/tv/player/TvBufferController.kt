@@ -317,8 +317,9 @@ class TvBufferController(
         val key = readyAskKey() ?: return false
         return synchronized(retryLock) {
             val ask = askFor(key)
-            if (ask.awaitingReadyAsk || ask.readyAskSpent) false
-            else {
+            if (ask.awaitingReadyAsk || ask.readyAskSpent) {
+                false
+            } else {
                 ask.awaitingReadyAsk = true
                 true
             }
@@ -334,8 +335,9 @@ class TvBufferController(
         val key = readyAskKey() ?: return false
         return synchronized(retryLock) {
             val ask = askFor(key)
-            if (!ask.awaitingReadyAsk) false
-            else {
+            if (!ask.awaitingReadyAsk) {
+                false
+            } else {
                 ask.awaitingReadyAsk = false
                 ask.readyAskSpent = true
                 true

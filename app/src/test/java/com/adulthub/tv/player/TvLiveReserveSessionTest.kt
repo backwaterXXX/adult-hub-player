@@ -121,10 +121,10 @@ class TvLiveReserveSessionTest {
     )
 
     /** The read `PlayerManager.liveBufferWindow()` performs while the loader decides. */
-    private fun liveWindow(source: TvBufferController): TvBufferWindow? =
-        source.windowFor(BufferProfile.STANDARD, EIGHT_MBPS)?.normalized()?.takeIf {
-            it.origin == TvBufferWindowOrigin.ADVICE && it.isAcceptedByLoadControl()
-        }
+    private fun liveWindow(source: TvBufferController): TvBufferWindow? {
+        val candidate = source.windowFor(BufferProfile.STANDARD, EIGHT_MBPS)?.normalized() ?: return null
+        return candidate.takeIf { it.origin == TvBufferWindowOrigin.ADVICE && it.isAcceptedByLoadControl() }
+    }
 
     /** The control `PlayerManager` builds, with its live read pointed at [source]. */
     private fun reader(source: TvBufferController, followsSeek: Boolean = false) = TvAdaptiveLoadControl(
@@ -403,16 +403,15 @@ class TvLiveReserveSessionTest {
 
         fun answer(playbackSessionId: String?): PlaybackCapabilitiesDto {
             val bound = playbackSessionId?.let { served[it] }
-            val body = when {
-                bound == null -> """{"target_buffer_seconds": 30.0, "reason": "global_throughput",
-                   "advice_scope": "global", "advice_bound": false}"""
-
-                playbackSessionId in squeezed -> """{"target_buffer_seconds": ${bound.second},
-                   "reason": "memory_pressure", "memory_pressure": 1.0, "advice_scope": "session",
-                   "advice_bound": true, "advice_item_id": "${bound.first}"}"""
-
-                else -> """{"target_buffer_seconds": ${bound.second}, "reason": "throughput",
-                   "advice_scope": "session", "advice_bound": true, "advice_item_id": "${bound.first}"}"""
+            // A session this client squeezed is answered with a shallower target and the server's own
+            // pressure, on the same film, still bound to its session.
+            val squeezedSession = playbackSessionId in squeezed
+            val body = if (bound == null) {
+                """{"target_buffer_seconds": 30.0, "reason": "global_throughput", "advice_scope": "global", "advice_bound": false}"""
+            } else {
+                val pressure = if (squeezedSession) "\"memory_pressure\": 1.0, " else ""
+                val reason = if (squeezedSession) "memory_pressure" else "throughput"
+                """{"target_buffer_seconds": ${bound.second}, "reason": "$reason", ${pressure}"advice_scope": "session", "advice_bound": true, "advice_item_id": "${bound.first}"}"""
             }
             return json.decodeFromString(PlaybackCapabilitiesDto.serializer(), """{"adaptive_buffering": $body}""")
         }
