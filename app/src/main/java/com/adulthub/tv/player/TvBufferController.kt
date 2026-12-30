@@ -302,9 +302,7 @@ class TvBufferController(
      * The schedule a ready sighting speaks for: this sign-in, the film being pulled, no commitment yet.
      */
     private fun readyAskKey(): String? {
-        if (!liveReserveEnabled) return null
-        val identity = sessionProvider() ?: return null
-        if (entry?.identity == identity) return null
+        val identity = sessionProvider()?.takeIf { liveReserveEnabled && entry?.identity != it } ?: return null
         return keyFor(identity, playbackScope?.itemId)
     }
 
