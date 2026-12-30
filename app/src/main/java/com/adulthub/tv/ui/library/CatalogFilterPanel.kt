@@ -115,16 +115,20 @@ internal fun CatalogFilterPanel(
     val rows = remember(visibleChoices, allLabel, isLoading) {
         filterPanelRows(allLabel, visibleChoices, isLoading)
     }
-    val anchor = filterPanelAnchor(
+    // Owned here because the controls that serve the cursor are the ones that have to hand it back.
+    var anchor by remember(title) { mutableStateOf<FilterPanelAnchor>(FilterPanelAnchor.None) }
+    filterPanelAnchor(
         title = title,
         rows = rows,
         selectedId = selectedId,
         panelHasFocus = panelHasFocus,
         cursorRow = cursorRow,
+        anchor = anchor,
         listState = listState,
         rowFocusRequesters = rowFocusRequesters,
         editState = editState,
-        onDismiss = onDismiss
+        onDismiss = onDismiss,
+        onAnchorChanged = { anchor = it }
     )
 
     Column(
@@ -228,21 +232,21 @@ private fun filterPanelAnchor(
     selectedId: String?,
     panelHasFocus: Boolean,
     cursorRow: FilterPanelCursor,
+    anchor: FilterPanelAnchor,
     listState: LazyListState,
     rowFocusRequesters: MutableMap<String, FocusRequester>,
     editState: TvInlineEditState,
-    onDismiss: () -> Unit
-): FilterPanelAnchor {
-    var anchor by remember(title) { mutableStateOf<FilterPanelAnchor>(FilterPanelAnchor.None) }
-
+    onDismiss: () -> Unit,
+    onAnchorChanged: (FilterPanelAnchor) -> Unit
+) {
     // One entry request per opening, so a re-entry after sorting or after a result never lands
     // wherever the cursor happened to be left.
-    LaunchedEffect(title) { anchor = filterPanelEntryAnchor(rows, selectedId) }
+    LaunchedEffect(title) { onAnchorChanged(filterPanelEntryAnchor(rows, selectedId)) }
 
     // A list that reloads or filters underneath the cursor keeps it on the same entry. Typing in the
     // search box rebuilds this very list, so a cursor that left the rows must stay where it is.
     LaunchedEffect(rows, panelHasFocus) {
-        if (panelHasFocus) anchor = filterPanelRetainedAnchor(rows, cursorRow)
+        if (panelHasFocus) onAnchorChanged(filterPanelRetainedAnchor(rows, cursorRow))
     }
 
     LaunchedEffect(rows) {
@@ -250,21 +254,19 @@ private fun filterPanelAnchor(
     }
 
     LaunchedEffect(anchor) {
-        applyFilterPanelAnchor(anchor, rows, listState, rowFocusRequesters) { anchor = it }
+        applyFilterPanelAnchor(anchor, rows, listState, rowFocusRequesters, onAnchorChanged)
     }
 
     BackHandler {
         when (filterPanelBack(editState.isEditing)) {
             FilterPanelBack.CLOSE_SUB_OPTION -> {
                 editState.stopEditing()
-                anchor = FilterPanelAnchor.Search
+                onAnchorChanged(FilterPanelAnchor.Search)
             }
 
             FilterPanelBack.CLOSE_PANEL -> onDismiss()
         }
     }
-
-    return anchor
 }
 
 @Composable
