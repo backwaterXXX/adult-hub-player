@@ -2,6 +2,7 @@ package com.adulthub.tv.player
 
 import com.adulthub.tv.SourceContract
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,11 +76,18 @@ class PlayerLiveReserveWiringTest {
     }
 
     @Test
-    fun `only a window the source allowed may replace the built load control`() {
+    fun `only a source that allows it may replace the built load control`() {
         val body = SourceContract.block(managerSource, "init {")
 
         assertTrue(
             "the wrapper is built under the permission and not always",
+            body.contains("if (bufferWindowSource.liveReserveAllowed)")
+        )
+        // The window handed to the builder is decided before this film's first bound answer can
+        // exist, so gating on it meant a reader was never built for the film advice was meant for.
+        // The permission belongs to the source, which is the only thing that knows it was switched on.
+        assertFalse(
+            "a frozen window cannot decide whether a running player may be revised",
             body.contains("if (bufferWindow.liveReserveAllowed)")
         )
         assertTrue("the built control is what the wrapper delegates to", body.contains("delegate = loadControl"))
@@ -123,6 +131,29 @@ class PlayerLiveReserveWiringTest {
             0,
             SourceContract.occurrences(controlSource, "kick(") + SourceContract.occurrences(controlSource, "refreshNow(")
         )
+    }
+
+    @Test
+    fun `the ask that the backend can answer is the one sent with bytes in flight`() {
+        val ready = SourceContract.block(managerSource, "Player.STATE_READY -> {")
+
+        // Advice is bound to the stream the server has served bytes on, so an ask sent before the film
+        // is playing can only ever be answered about somebody else's stream. Reaching ready is the
+        // first moment it cannot be, and only a build with the live reserve reports it at all.
+        assertTrue(
+            "the sighting is made under the permission and not always",
+            ready.contains("if (bufferWindowSource.liveReserveAllowed) bufferWindowSource.noteStreamReady(liveBitrateBps())")
+        )
+        assertEquals("ready names the rate the bytes are pulled at", 1, SourceContract.occurrences(ready, "noteStreamReady("))
+        assertEquals(
+            "the file has one ready site, so a box that rebuffers cannot ask once per stall",
+            1,
+            SourceContract.occurrences(managerSource, "noteStreamReady(")
+        )
+        for (waiting in listOf("Player.STATE_BUFFERING -> {", "Player.STATE_ENDED -> {")) {
+            val block = SourceContract.block(managerSource, waiting)
+            assertEquals(waiting, 0, SourceContract.occurrences(block, "noteStreamReady("))
+        }
     }
 
     @Test
