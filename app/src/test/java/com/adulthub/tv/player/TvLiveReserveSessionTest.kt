@@ -104,8 +104,9 @@ class TvLiveReserveSessionTest {
     /** Every capabilities call goes to the mirrored backend, and is counted as the client sent it. */
     private fun answersBackend() {
         coEvery { api.getPlaybackCapabilities(any()) } coAnswers {
-            backend.asked += firstArg()
-            backend.answer(firstArg())
+            val asked = firstArg<String?>()
+            backend.asked += asked
+            backend.answer(asked)
         }
     }
 
@@ -339,9 +340,10 @@ class TvLiveReserveSessionTest {
         val gate = CompletableDeferred<PlaybackCapabilitiesDto>()
         var parked = false
         coEvery { api.getPlaybackCapabilities(SESSION_A) } coAnswers {
-            backend.asked += firstArg()
+            val asked = firstArg<String?>()
+            backend.asked += asked
             if (parked) {
-                backend.answer(firstArg())
+                backend.answer(asked)
             } else {
                 parked = true
                 gate.await()
