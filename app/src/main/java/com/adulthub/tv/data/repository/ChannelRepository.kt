@@ -290,8 +290,9 @@ open class ChannelRepository(
         maxDurationSeconds: Int?
     ): Result<ChannelCatalogPage> {
         // Resolved before the dispatch: without a catalogue client there is nothing to await.
-        val manager = clientManager ?: return Result.failure(IllegalStateException("Adult Hub catalogue is not reachable"))
-        val api = manager.getApiOrNull() ?: return Result.failure(IllegalStateException("Adult Hub catalogue is not reachable"))
+        val manager = clientManager
+        val api = manager?.getApiOrNull()
+        if (manager == null || api == null) return Result.failure(IllegalStateException("Adult Hub catalogue is not reachable"))
         return withContext(Dispatchers.IO) {
             val owner = accountScope?.currentOwner()
             val origin = currentOrigin()
