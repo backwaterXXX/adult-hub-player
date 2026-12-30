@@ -288,38 +288,41 @@ open class ChannelRepository(
         direction: String,
         minDurationSeconds: Int?,
         maxDurationSeconds: Int?
-    ): Result<ChannelCatalogPage> = withContext(Dispatchers.IO) {
-        val owner = accountScope?.currentOwner()
-        val origin = currentOrigin()
-        val api = clientManager?.getApiOrNull()
-            ?: return@withContext Result.failure(IllegalStateException("Adult Hub catalogue is not reachable"))
-        try {
-            val response = api.getVideos(
-                offset = offset.coerceAtLeast(0),
-                limit = limit.coerceIn(1, CATALOG_PAGE_LIMIT),
-                sort = sort,
-                direction = direction,
-                channelId = channelId,
-                minDuration = minDurationSeconds,
-                maxDuration = maxDurationSeconds
-            )
-            if (!isCurrentRequest(owner, origin)) return@withContext Result.failure(StaleSessionException())
-            val baseUrl = clientManager.currentServerUrl.orEmpty()
-            val mapped = response.items.map { it.toResolverVideo(baseUrl) }
-            val deduped = mapped.distinctBy { it.providerVideoId.ifBlank { it.id } }
-            cacheVideos(deduped)
-            Result.success(
-                ChannelCatalogPage(
-                    videos = deduped,
-                    fetchedCount = response.items.size,
-                    hasMore = response.hasMore,
-                    totalCount = response.totalCount
+    ): Result<ChannelCatalogPage> {
+        // Resolved before the dispatch: without a catalogue client there is nothing to await.
+        val manager = clientManager ?: return Result.failure(IllegalStateException("Adult Hub catalogue is not reachable"))
+        val api = manager.getApiOrNull() ?: return Result.failure(IllegalStateException("Adult Hub catalogue is not reachable"))
+        return withContext(Dispatchers.IO) {
+            val owner = accountScope?.currentOwner()
+            val origin = currentOrigin()
+            try {
+                val response = api.getVideos(
+                    offset = offset.coerceAtLeast(0),
+                    limit = limit.coerceIn(1, CATALOG_PAGE_LIMIT),
+                    sort = sort,
+                    direction = direction,
+                    channelId = channelId,
+                    minDuration = minDurationSeconds,
+                    maxDuration = maxDurationSeconds
                 )
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+                if (!isCurrentRequest(owner, origin)) return@withContext Result.failure(StaleSessionException())
+                val baseUrl = manager.currentServerUrl.orEmpty()
+                val mapped = response.items.map { it.toResolverVideo(baseUrl) }
+                val deduped = mapped.distinctBy { it.providerVideoId.ifBlank { it.id } }
+                cacheVideos(deduped)
+                Result.success(
+                    ChannelCatalogPage(
+                        videos = deduped,
+                        fetchedCount = response.items.size,
+                        hasMore = response.hasMore,
+                        totalCount = response.totalCount
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
     }
 
