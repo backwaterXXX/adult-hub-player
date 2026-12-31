@@ -199,9 +199,9 @@ class AllItemsFilterPanelRemoteTest {
                             pickerToFocus = awaitingPicker,
                             onPickerFocusServed = { awaitingPicker = null },
                             onExitEdge = { direction ->
-                                controlsEdgeOf(direction)?.let { edge ->
+                                filterControlsEdge(direction)?.let { edge ->
                                     handCursorOver(filterControlsExit(edge, hasGridItems = true))
-                                } ?: true
+                                } ?: false
                             },
                             onOpenPicker = { catalogFilter -> picker = catalogFilter },
                             onToggleFavorites = { state = state.copy(favoritesOnly = !state.favoritesOnly) },
@@ -294,14 +294,6 @@ class AllItemsFilterPanelRemoteTest {
             onSelect = onPick,
             modifier = Modifier.fillMaxHeight()
         )
-    }
-
-    private fun controlsEdgeOf(direction: FocusDirection): FilterPanelEdge? = when (direction) {
-        FocusDirection.Up -> FilterPanelEdge.UP
-        FocusDirection.Down -> FilterPanelEdge.DOWN
-        FocusDirection.Left -> FilterPanelEdge.LEFT
-        FocusDirection.Right -> FilterPanelEdge.RIGHT
-        else -> null
     }
 
     private fun openFiltersPanel() {

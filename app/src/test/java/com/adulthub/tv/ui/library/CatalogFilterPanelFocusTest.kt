@@ -1,5 +1,6 @@
 package com.adulthub.tv.ui.library
 
+import androidx.compose.ui.focus.FocusDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -216,6 +217,20 @@ class CatalogFilterPanelFocusTest {
         assertFalse(filterControlsExitConsumed(FilterPanelExit.TO_GRID))
         assertTrue(filterControlsExitConsumed(FilterPanelExit.TO_TRIGGER))
         assertTrue(filterControlsExitConsumed(FilterPanelExit.STAY))
+    }
+
+    @Test
+    fun `only the four remote keys are an edge the panel polices`() {
+        assertEquals(FilterPanelEdge.UP, filterControlsEdge(FocusDirection.Up))
+        assertEquals(FilterPanelEdge.DOWN, filterControlsEdge(FocusDirection.Down))
+        assertEquals(FilterPanelEdge.LEFT, filterControlsEdge(FocusDirection.Left))
+        assertEquals(FilterPanelEdge.RIGHT, filterControlsEdge(FocusDirection.Right))
+
+        // A cursor the code hands on itself is not a key reaching an edge, and the wall built around the
+        // panel's options has to let it through: closing the controls onto the `Filtry` button, and
+        // giving the cursor to a card after the detail screen, are both requests made from the code.
+        assertNull(filterControlsEdge(FocusDirection.Command))
+        assertNull(filterControlsEdge(FocusDirection.Next))
     }
 
     @Test

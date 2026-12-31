@@ -1,13 +1,16 @@
 package com.adulthub.tv.ui.library
 
+import androidx.compose.ui.focus.FocusDirection
+
 // Focus rules of the filter panel docked at the right edge of the library tab.
 //
 // The picker used to be a `Dialog`, which is a separate window: the D-pad request that opens it
 // could be issued before that window was attached, so the focus stayed in the grid and the viewer
 // could not reach the options at all. The controls used to float over the list in an overlay, which
 // put the cursor in front of the cards it was filtering. These are the decisions the docked panel
-// makes about where the remote cursor goes and what the layout gives up for it, written without
-// Compose so `testTvDebugUnitTest` can drive them the same way a remote drives the screen.
+// makes about where the remote cursor goes and what the layout gives up for it, written as plain
+// functions over the key that was pressed so `testTvDebugUnitTest` can drive them the same way a
+// remote drives the screen.
 
 /** Which catalog list a filter button opens. */
 internal enum class CatalogFilter { GENRE, STUDIO, PERFORMER }
@@ -170,6 +173,24 @@ internal enum class FilterPanelExit {
 
     /** Keep the cursor inside the panel. */
     STAY
+}
+
+/**
+ * The edge the cursor was pushed against, or `null` when it is leaving for a reason the panel does
+ * not police.
+ *
+ * Only the four D-pad keys aim at an edge. A request the code issues itself reports
+ * [FocusDirection.Command]: closing the panel onto the `Filtry` button that opened it, or handing the
+ * cursor to a card once the viewer came back from the detail screen. Those are not edges, and a wall
+ * that swallowed them cancels the panel's own exit - the cursor is held inside a panel that is already
+ * sliding off the screen, and the button the viewer pressed to close the filters never lights up.
+ */
+internal fun filterControlsEdge(direction: FocusDirection): FilterPanelEdge? = when (direction) {
+    FocusDirection.Up -> FilterPanelEdge.UP
+    FocusDirection.Down -> FilterPanelEdge.DOWN
+    FocusDirection.Left -> FilterPanelEdge.LEFT
+    FocusDirection.Right -> FilterPanelEdge.RIGHT
+    else -> null
 }
 
 /**

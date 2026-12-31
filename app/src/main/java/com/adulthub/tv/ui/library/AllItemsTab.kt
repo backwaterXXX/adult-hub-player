@@ -46,7 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -150,18 +149,9 @@ fun AllItemsTab(
         }
     }
 
-    // The docked panel decides what happens at each of its edges, so the top bar and the screen edge
-    // cannot take the cursor away while the viewer is working through the filters. Only the edge that
-    // aims at the list lets the key through, and the panel stays docked while the cursor browses there.
-    val controlsEdge: (FocusDirection) -> FilterPanelEdge? = { direction ->
-        when (direction) {
-            FocusDirection.Up -> FilterPanelEdge.UP
-            FocusDirection.Down -> FilterPanelEdge.DOWN
-            FocusDirection.Left -> FilterPanelEdge.LEFT
-            FocusDirection.Right -> FilterPanelEdge.RIGHT
-            else -> null
-        }
-    }
+    // What the panel does with a cursor that reached one of its edges, so the top bar and the screen
+    // edge cannot take it away while the viewer is working through the filters. Only the edge that aims
+    // at the list lets the key through, and the panel stays docked while the cursor browses there.
     val handCursorOver: (FilterPanelExit) -> Boolean = { exit ->
         when (exit) {
             FilterPanelExit.TO_TRIGGER -> {
@@ -462,9 +452,13 @@ fun AllItemsTab(
                         pickerToFocus = pickerAwaitingFocus,
                         onPickerFocusServed = { pickerAwaitingFocus = null },
                         onExitDirection = { direction ->
-                            controlsEdge(direction)?.let { edge ->
+                            // Only a D-pad key pushes against an edge. A hand-off the code asked for -
+                            // closing the panel onto the button that opened it - has to be allowed out,
+                            // or the wall would cancel the very exit it is part of and leave the cursor
+                            // in a panel that is already sliding away.
+                            filterControlsEdge(direction)?.let { edge ->
                                 handCursorOver(filterControlsExit(edge, hasGridItems))
-                            } ?: true
+                            } ?: false
                         },
                         onToggleFavorites = onToggleFavorites,
                         onToggleUnwatched = onToggleUnwatched,
