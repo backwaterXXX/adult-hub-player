@@ -53,15 +53,8 @@ enum class DurationFilter(
      * duration matches no bounded bucket (it stays visible in [ALL]); a positive sub-minute duration
      * is SHORT, which is what keeps the former 1..59 second gap from hiding short films.
      */
-    fun acceptsDurationSeconds(seconds: Double?): Boolean {
-        if (this == ALL) return true
-        val raw = seconds ?: return false
-        if (raw <= 0.0) return false
-        val wholeSeconds = raw.toLong()
-        val min = minDurationSeconds?.toLong() ?: 0L
-        val max = maxDurationSeconds?.toLong() ?: Long.MAX_VALUE
-        return wholeSeconds in min..max
-    }
+    fun acceptsDurationSeconds(seconds: Double?): Boolean =
+        this == ALL || seconds != null && seconds > 0.0 && seconds.toLong() in (minDurationSeconds?.toLong() ?: 0L)..(maxDurationSeconds?.toLong() ?: Long.MAX_VALUE)
 }
 
 /**
