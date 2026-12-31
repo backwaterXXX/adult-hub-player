@@ -1,6 +1,7 @@
 package com.adulthub.tv.ui.library
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -56,7 +57,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.adulthub.tv.R
@@ -126,6 +126,9 @@ fun AllItemsTab(
     val hasGridItems = !state.isLoading && !state.isEmpty &&
         !(state.errorMessage != null && state.items.isEmpty()) &&
         state.items.isNotEmpty()
+    // One docked surface at the right edge: the option list of a catalog while one is open, the
+    // filter controls otherwise. Nothing is ever drawn on top of the list.
+    val dockedSlot = filterPanelSlot(filtersOpen, filterPicker)
 
     val closeFilterPicker: () -> Unit = {
         filterPicker?.let { closed ->
@@ -136,9 +139,38 @@ fun AllItemsTab(
         filterPicker = null
     }
 
-    BackHandler(enabled = filtersOpen && filterPicker == null) {
-        returnFocusToFiltersButton = true
-        filtersOpen = false
+    BackHandler(enabled = dockedSlot == FilterPanelSlot.CONTROLS) {
+        when (filterControlsBack()) {
+            FilterPanelExit.TO_TRIGGER -> {
+                returnFocusToFiltersButton = true
+                filtersOpen = false
+            }
+
+            FilterPanelExit.TO_GRID, FilterPanelExit.STAY -> Unit
+        }
+    }
+
+    // The docked panel consumes every exit and decides where the cursor goes, so neither the list nor
+    // the top bar can take it away while the viewer is working through the filters.
+    val controlsEdge: (FocusDirection) -> FilterPanelEdge? = { direction ->
+        when (direction) {
+            FocusDirection.Up -> FilterPanelEdge.UP
+            FocusDirection.Down -> FilterPanelEdge.DOWN
+            FocusDirection.Left -> FilterPanelEdge.LEFT
+            FocusDirection.Right -> FilterPanelEdge.RIGHT
+            else -> null
+        }
+    }
+    val handCursorOver: (FilterPanelExit) -> Unit = { exit ->
+        when (exit) {
+            FilterPanelExit.TO_TRIGGER -> {
+                returnFocusToFiltersButton = true
+                filtersOpen = false
+            }
+
+            FilterPanelExit.TO_GRID -> runCatching { gridFocusRequester.requestFocus() }
+            FilterPanelExit.STAY -> Unit
+        }
     }
     val activeFilterCount = listOf(
         state.favoritesOnly,
@@ -341,7 +373,7 @@ fun AllItemsTab(
                             LazyVerticalGrid(
                                 // The panel is part of the layout, so the grid keeps its readable
                                 // card width by giving up a column instead of being covered up.
-                                columns = GridCells.Fixed(filterPanelGridColumns(filterPicker != null)),
+                                columns = GridCells.Fixed(filterPanelGridColumns(dockedSlot != FilterPanelSlot.NONE)),
                                 state = gridState,
                                 contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -397,15 +429,27 @@ fun AllItemsTab(
                         }
                     }
                 }
+            }
 
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = filtersOpen && filterPicker == null,
-                    enter = fadeIn() + slideInHorizontally { -it / 3 },
-                    exit = fadeOut() + slideOutHorizontally { -it / 3 },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .zIndex(1f)
-                ) {
+            AnimatedVisibility(
+                // One docked surface, sliding out of the right edge of the screen and taking its own
+                // width off the list, so no filter control is ever drawn over the cards it filters.
+                visible = dockedSlot != FilterPanelSlot.NONE,
+                enter = slideInHorizontally { fullWidth -> fullWidth } + fadeIn(),
+                exit = slideOutHorizontally { fullWidth -> fullWidth } + fadeOut(),
+                modifier = Modifier.fillMaxHeight()
+            ) {
+                val picker = filterPicker
+                if (picker != null) {
+                    FilterPickerPanel(
+                        picker = picker,
+                        state = state,
+                        onDismiss = closeFilterPicker,
+                        onSelectGenre = onSelectGenre,
+                        onSelectStudio = onSelectStudio,
+                        onSelectPerformer = onSelectPerformer
+                    )
+                } else {
                     AllItemsSideFilterPanel(
                         state = state,
                         firstFocusRequester = filterPanelFirstFocusRequester,
@@ -415,53 +459,25 @@ fun AllItemsTab(
                         pickerToFocus = pickerAwaitingFocus,
                         onPickerFocusServed = { pickerAwaitingFocus = null },
                         onExitDirection = { direction ->
-                            when (direction) {
-                                FocusDirection.Up -> {
-                                    returnFocusToFiltersButton = true
-                                    filtersOpen = false
-                                    true
-                                }
-
-                                FocusDirection.Right -> {
-                                    if (hasGridItems) {
-                                        filtersOpen = false
-                                        runCatching { gridFocusRequester.requestFocus() }
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-
-                                FocusDirection.Left, FocusDirection.Down -> true
-
-                                else -> false
+                            controlsEdge(direction)?.let { edge ->
+                                handCursorOver(filterControlsExit(edge, hasGridItems))
                             }
+                            true
                         },
                         onToggleFavorites = onToggleFavorites,
                         onToggleUnwatched = onToggleUnwatched,
                         onSelectQuality = onSelectQuality,
                         onDurationFilterChange = onDurationFilterChange,
-                        onOpenPicker = { picker ->
-                            when (picker) {
+                        onOpenPicker = { catalogFilter ->
+                            when (catalogFilter) {
                                 CatalogFilter.GENRE -> onLoadGenres()
                                 CatalogFilter.STUDIO -> onLoadStudios()
                                 CatalogFilter.PERFORMER -> onLoadPerformers()
                             }
-                            filterPicker = picker
+                            filterPicker = catalogFilter
                         }
                     )
                 }
-            }
-
-            filterPicker?.let { picker ->
-                FilterPickerPanel(
-                    picker = picker,
-                    state = state,
-                    onDismiss = closeFilterPicker,
-                    onSelectGenre = onSelectGenre,
-                    onSelectStudio = onSelectStudio,
-                    onSelectPerformer = onSelectPerformer
-                )
             }
         }
     }

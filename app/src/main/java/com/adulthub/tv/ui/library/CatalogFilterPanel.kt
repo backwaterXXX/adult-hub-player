@@ -38,6 +38,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -138,6 +139,7 @@ internal fun CatalogFilterPanel(
             .padding(vertical = 8.dp)
             .background(SurfaceDark, RoundedCornerShape(12.dp))
             .border(2.dp, NeonPink, RoundedCornerShape(12.dp))
+            .testTag(FILTER_PANEL_TEST_TAG)
             .onFocusChanged { panelHasFocus = it.hasFocus }
             .focusProperties {
                 // The grid must not take the cursor away mid-operation; BACK and Close are the exits.
