@@ -24,6 +24,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
@@ -48,6 +49,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+
+/** The band the harness gives to the list and to the docked panel together. */
+private const val HARNESS_ROW_TAG = "tv-harness-row"
+
+/** Slack a layout pass may round a boundary by. */
+private const val EDGE_SLACK_PX = 2f
 
 /**
  * Drives the filter panel the library tab docks at the right edge, with the keys a remote sends.
@@ -144,10 +151,11 @@ class AllItemsFilterPanelRemoteTest {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .testTag(HARNESS_ROW_TAG),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                ListColumn()
+                ListColumn(modifier = Modifier.weight(1f))
                 AnimatedVisibility(
                     visible = slot != FilterPanelSlot.NONE,
                     enter = slideInHorizontally { fullWidth -> fullWidth } + fadeIn(),
@@ -176,7 +184,9 @@ class AllItemsFilterPanelRemoteTest {
                             pickerToFocus = awaitingPicker,
                             onPickerFocusServed = { awaitingPicker = null },
                             onExitEdge = { direction ->
-                                controlsEdgeOf(direction)?.let(handCursorOver)
+                                controlsEdgeOf(direction)?.let { edge ->
+                                    handCursorOver(filterControlsExit(edge, hasGridItems = true))
+                                }
                             },
                             onOpenPicker = { catalogFilter -> picker = catalogFilter },
                             onToggleFavorites = { state = state.copy(favoritesOnly = !state.favoritesOnly) },
@@ -210,9 +220,9 @@ class AllItemsFilterPanelRemoteTest {
     }
 
     @Composable
-    private fun ListColumn() {
+    private fun ListColumn(modifier: Modifier = Modifier) {
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = modifier,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             TvSecondaryButton(onClick = {}, modifier = Modifier.focusRequester(gridFocus)) {
@@ -334,13 +344,11 @@ class AllItemsFilterPanelRemoteTest {
     /** The docked panel's own surface, not one of the controls inside it. */
     private fun panelBounds(): Rect = composeRule.onNodeWithTag(FILTER_PANEL_TEST_TAG).fetchSemanticsNode().boundsInRoot
 
-    private fun windowBounds(): Rect = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+    /** The band the list and the docked panel share, i.e. the space the panel has to fill. */
+    private fun rowBounds(): Rect = composeRule.onNodeWithTag(HARNESS_ROW_TAG).fetchSemanticsNode().boundsInRoot
 
-    /** [dp] in pixels, plus a hair of slack for the rounding of a layout pass. */
-    private fun insetPx(dp: Float): Float = dp * strings.resources.displayMetrics.density + 2f
-
-    /** The harness indents the tab by 12 dp, the same way the tab indents itself by 48 dp. */
-    private fun sideInsetPx(): Float = insetPx(12f)
+    /** [dp] in pixels, plus the rounding slack of a layout pass. */
+    private fun insetPx(dp: Float): Float = dp * strings.resources.displayMetrics.density + EDGE_SLACK_PX
 
     /** The docked controls give up 16 dp under their own background, so they stop that far short. */
     private fun panelBottomInsetPx(): Float = insetPx(16f)
@@ -356,12 +364,14 @@ class AllItemsFilterPanelRemoteTest {
         // The panel is docked beside the list rather than over it, and fills the height the row has.
         val panel = panelBounds()
         val list = boundsOf("Poster")
-        val window = windowBounds()
-        val side = sideInsetPx()
-        assertFalse("the panel covers the list: $panel vs $list", panel.intersects(list))
+        val row = rowBounds()
+        val coversList = panel.left < list.right && list.left < panel.right &&
+            panel.top < list.bottom && list.top < panel.bottom
+        assertFalse("the panel covers the list: $panel vs $list", coversList)
         assertTrue("the panel is not beside the list: $panel vs $list", panel.left >= list.right)
-        assertTrue("the panel stops short of the right edge: $panel", panel.right >= window.right - side)
-        assertTrue("the panel is not as tall as the space it has: $panel vs $window", panel.bottom >= window.bottom - panelBottomInsetPx())
+        assertTrue("the panel stops short of the edge of its space: $panel vs $row", panel.right >= row.right - EDGE_SLACK_PX)
+        assertTrue("the panel does not fill the height it has: $panel vs $row", panel.bottom >= row.bottom - panelBottomInsetPx())
+        assertTrue("the panel does not start at the top of its space: $panel vs $row", panel.top <= row.top + EDGE_SLACK_PX)
         assertTrue("the last control is inside the panel: $panel", panel.contains(boundsOf(performerLabel).center))
     }
 
