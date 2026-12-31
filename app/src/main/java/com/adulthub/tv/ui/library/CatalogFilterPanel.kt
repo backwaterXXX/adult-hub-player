@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -58,6 +59,11 @@ import com.adulthub.tv.ui.theme.SurfaceDark
 import com.adulthub.tv.ui.theme.TextSecondary
 
 /**
+ * Frames a cursor hand-off keeps asking for, long enough to outlast the slide a closing panel animates.
+ */
+private const val FOCUS_HANDOFF_FRAMES = 32
+
+/**
  * Hands the D-pad to [requester] once its node is on screen.
  *
  * A focus request issued while the target node is not attached yet is dropped, which is what made
@@ -70,6 +76,11 @@ import com.adulthub.tv.ui.theme.TextSecondary
  * again on the very same pixels, and a placement that did not move is not reported. Only a hook that
  * was there while the control waited knows that it is on screen, so arming the request late is enough
  * to serve it at once.
+ *
+ * The request is asked for again on every frame the cursor has not moved, bounded by
+ * [FOCUS_HANDOFF_FRAMES], because the cursor can still be held by the surface that is handing it over:
+ * panel controls that are sliding off the screen keep their own edge wall up until the animation is
+ * done, and a request landing inside that window has to be made again once the way is clear.
  */
 @Composable
 internal fun Modifier.focusOnAttach(
@@ -80,7 +91,10 @@ internal fun Modifier.focusOnAttach(
     var placed by remember(requester) { mutableStateOf(false) }
     LaunchedEffect(armed, placed) {
         if (armed && placed) {
-            runCatching { requester.requestFocus() }
+            var framesLeft = FOCUS_HANDOFF_FRAMES
+            while (!runCatching { requester.requestFocus() }.getOrDefault(false) && framesLeft-- > 0) {
+                withFrameMillis { }
+            }
             onServed()
         }
     }
