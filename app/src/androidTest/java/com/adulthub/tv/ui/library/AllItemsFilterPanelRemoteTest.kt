@@ -9,10 +9,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +52,12 @@ import org.junit.runner.RunWith
 
 /** The band the harness gives to the list and to the docked panel together. */
 private const val HARNESS_ROW_TAG = "tv-harness-row"
+
+/** The width of the television safe area the library tab is laid out for. */
+private const val TELEVISION_WIDTH_DP = 960
+
+/** The side padding the tab keeps inside that width. */
+private const val TAB_SIDE_PADDING_DP = 48
 
 /** Slack a layout pass may round a boundary by. */
 private const val EDGE_SLACK_PX = 2f
@@ -109,7 +115,8 @@ class AllItemsFilterPanelRemoteTest {
     /**
      * The library tab with the panel docked into its row: the list keeps the space the panel did not
      * take, exactly one filter surface occupies the slot, and the cursor hand-offs run on the same
-     * production rules the tab uses.
+     * production rules the tab uses. The row is as wide as the television safe area rather than as wide
+     * as the emulator window, so the list is the neighbour a remote finds on a television.
      */
     @Composable
     private fun LibraryHarness(startSelected: String?) {
@@ -133,7 +140,16 @@ class AllItemsFilterPanelRemoteTest {
             filterControlsExitConsumed(exit)
         }
 
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        // The emulator window is a phone while the library tab is a television, and the phone window is
+        // narrower than the docked panel: laid out at the window width the list collapses to nothing and
+        // the cursor has no neighbour to walk to. The tab is laid out at the width it is designed for,
+        // with the padding it uses on a television.
+        Column(
+            modifier = Modifier
+                .requiredWidth(TELEVISION_WIDTH_DP.dp)
+                .fillMaxHeight()
+                .padding(horizontal = TAB_SIDE_PADDING_DP.dp)
+        ) {
             FiltersTrigger(
                 open = filtersOpen,
                 armedToReturn = returnToTrigger,

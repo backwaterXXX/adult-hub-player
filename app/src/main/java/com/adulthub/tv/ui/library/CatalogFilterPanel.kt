@@ -62,9 +62,14 @@ import com.adulthub.tv.ui.theme.TextSecondary
  *
  * A focus request issued while the target node is not attached yet is dropped, which is what made
  * the old filter window impossible to enter. Arming the request instead of scheduling it means the
- * cursor arrives as soon as the control exists, with no wait a slow television could miss. The
- * placement flag survives re-arming, so a control that never left the screen is served at once and
- * a control that still has to be laid out is served by its first placement.
+ * cursor arrives as soon as the control exists, with no wait a slow television could miss.
+ *
+ * The placement is recorded whether or not the request is armed, because the two cases the panel
+ * serves are different: a control that has to be composed first is served by its first placement,
+ * while a control that never left the layout - the `Filtry` button the cursor returns to - is placed
+ * again on the very same pixels, and a placement that did not move is not reported. Only a hook that
+ * was there while the control waited knows that it is on screen, so arming the request late is enough
+ * to serve it at once.
  */
 @Composable
 internal fun Modifier.focusOnAttach(
@@ -79,8 +84,7 @@ internal fun Modifier.focusOnAttach(
             onServed()
         }
     }
-    val placementHook = if (armed) Modifier.onGloballyPositioned { if (!placed) placed = true } else Modifier
-    return then(placementHook)
+    return then(Modifier.onGloballyPositioned { if (!placed) placed = true })
 }
 
 /**
