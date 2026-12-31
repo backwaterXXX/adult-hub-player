@@ -22,15 +22,12 @@ internal fun applyAllItemsFilters(
             val hasExcludedTag = item.tags.any { t -> excludedTags.any { it.equals(t, ignoreCase = true) } }
             if (hasExcludedGenre || hasExcludedTag) return@filter false
         }
-        val durationMinutes = item.runtimeMinutes ?: (item.runtimeTicks?.div(10_000_000L * 60L)?.toInt()) ?: 0
-        when (durationFilter) {
-            DurationFilter.ALL -> true
-            DurationFilter.SHORT -> durationMinutes in 1..14
-            DurationFilter.MEDIUM -> durationMinutes in 15..60
-            DurationFilter.LONG -> durationMinutes > 60
-        }
+        durationFilter.acceptsDurationSeconds(item.durationSeconds())
     }
 }
+
+/** Catalogue duration in whole seconds, derived from the authoritative tick count when present. */
+private fun TvItem.durationSeconds(): Double? = runtimeTicks?.let { it / 10_000_000L }?.toDouble() ?: runtimeMinutes?.let { it * 60.0 }
 
 internal fun applyChannelFilters(
     videos: List<VideoDto>,
@@ -59,36 +56,24 @@ private fun channelVideoMatches(video: VideoDto, durationFilter: DurationFilter,
         val hasExcludedPerformer = video.performers.any { p -> excludedTags.any { it.equals(p, ignoreCase = true) } }
         if (hasExcludedCat || hasExcludedTitle || hasExcludedPerformer) return false
     }
-    val minutes = (video.duration / 60.0).toInt()
-    return when (durationFilter) {
-        DurationFilter.ALL -> true
-        DurationFilter.SHORT -> minutes in 1..14
-        DurationFilter.MEDIUM -> minutes in 15..60
-        DurationFilter.LONG -> minutes > 60
-    }
+    return durationFilter.acceptsDurationSeconds(video.duration)
 }
 
 /**
- * The widest inclusive whole-second window that still holds every duration the label
- * predicate above accepts, for the `min_duration`/`max_duration` pair of the catalogue
- * endpoint. The server filters before it pages, so a window narrower than the predicate
- * would drop matching films from every page at once.
+ * The inclusive whole-second `min_duration`/`max_duration` window for [filter]. It is the single
+ * source of truth shared with [channelVideoMatches] and [applyAllItemsFilters] through
+ * [DurationFilter.serverWindow], so the value the channel request sends is exactly the range the
+ * label predicate keeps: no matching film is dropped from every page and no bucket overlaps its
+ * neighbour.
  */
-internal fun channelDurationWindowSeconds(filter: DurationFilter): Pair<Int?, Int?> = when (filter) {
-    DurationFilter.ALL -> null to null
-    DurationFilter.SHORT -> SECONDS_PER_MINUTE to 15 * SECONDS_PER_MINUTE
-    DurationFilter.MEDIUM -> 15 * SECONDS_PER_MINUTE to 61 * SECONDS_PER_MINUTE
-    DurationFilter.LONG -> 61 * SECONDS_PER_MINUTE to null
-}
-
-private const val SECONDS_PER_MINUTE = 60
+internal fun channelDurationWindowSeconds(filter: DurationFilter): Pair<Int?, Int?> = filter.serverWindow()
 
 private fun sortChannelVideos(videos: List<VideoDto>, mode: ChannelSortMode): List<VideoDto> = when (mode) {
     ChannelSortMode.LATEST -> videos
 
     ChannelSortMode.LONGEST -> videos.sortedWith(
         compareByDescending<VideoDto> { it.duration }
-            .thenByDescending { it.id }
+            .thenBy { it.id }
     )
 
     ChannelSortMode.SHORTEST -> videos.sortedWith(

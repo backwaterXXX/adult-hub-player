@@ -223,29 +223,47 @@ class LibraryRepositoryTest {
     }
 
     @Test
-    fun `getItems filters out played items when IS_UNPLAYED filter is present`() = runTest {
-        val mockResponse = CatalogVideoListResponseDto(
+    fun `getItems sends unwatched to the server and reports its filtered count`() = runTest {
+        // The catalogue applies unwatched_only before paging, so it hands back full unwatched pages
+        // and the unwatched total. The repository must forward the flag rather than filter the page
+        // afterwards (that left the window short and totalCount raw) and surface the server's count.
+        val response = CatalogVideoListResponseDto(
             items = listOf(
                 CatalogVideoItemDto(
                     id = "v-unplayed",
                     title = "Unplayed",
                     userState = com.adulthub.tv.data.api.CatalogUserStateDto(isPlayed = false)
-                ),
-                CatalogVideoItemDto(
-                    id = "v-played",
-                    title = "Played",
-                    userState = com.adulthub.tv.data.api.CatalogUserStateDto(isPlayed = true)
                 )
             ),
-            totalCount = 2
+            totalCount = 40,
+            offset = 20,
+            limit = 25
         )
-        coEvery { mockApi.getVideos(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns mockResponse
+        coEvery {
+            mockApi.getVideos(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), true, any(), any(), any()
+            )
+        } returns response
 
-        val result = repository.getItems(filters = setOf(ItemFilter.IS_UNPLAYED))
-        assertTrue(result.isSuccess)
-        val page = result.getOrThrow()
+        val page = repository.getItems(
+            startIndex = 20,
+            limit = 25,
+            filters = setOf(ItemFilter.IS_UNPLAYED)
+        ).getOrThrow()
+
+        // unwatched_only = true is the 17th positional parameter of getVideos.
+        coVerify(exactly = 1) {
+            mockApi.getVideos(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), true, any(), any(), any()
+            )
+        }
+        // The page is trusted, not re-filtered, and totalCount is the filtered (40) not the raw count.
         assertEquals(1, page.items.size)
-        assertEquals("v-unplayed", page.items[0].id)
+        assertEquals("v-unplayed", page.items.first().id)
+        assertEquals(40, page.totalRecordCount)
+        assertEquals(1, page.fetchedItemCount)
     }
 
     @Test

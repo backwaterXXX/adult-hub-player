@@ -295,17 +295,22 @@ class LibraryViewModelTest {
 
         viewModel.setDurationFilter(DurationFilter.SHORT)
         advanceUntilIdle()
+        // "<15m": every positive second below 15:00, so the sub-minute films the old lower bound
+        // hid are back; only the upper bound is sent and it stops at 899, not the 900 MEDIUM edge.
         assertNull(fakeLibraryRepository.lastMinDuration)
-        assertEquals(900, fakeLibraryRepository.lastMaxDuration)
+        assertEquals(899, fakeLibraryRepository.lastMaxDuration)
 
         viewModel.setDurationFilter(DurationFilter.MEDIUM)
         advanceUntilIdle()
+        // "15–60m": 900 through 60:59 (3659). The whole 60th minute is MEDIUM, so the window ends at
+        // 3659 and does not overlap LONG's floor of 3660.
         assertEquals(900, fakeLibraryRepository.lastMinDuration)
-        assertEquals(3600, fakeLibraryRepository.lastMaxDuration)
+        assertEquals(3659, fakeLibraryRepository.lastMaxDuration)
 
         viewModel.setDurationFilter(DurationFilter.LONG)
         advanceUntilIdle()
-        assertEquals(3600, fakeLibraryRepository.lastMinDuration)
+        // "60m+" begins at 61:00, matching the label predicate and Desktop's "over 60".
+        assertEquals(3660, fakeLibraryRepository.lastMinDuration)
         assertNull(fakeLibraryRepository.lastMaxDuration)
     }
 
@@ -419,6 +424,61 @@ class LibraryViewModelTest {
         assertTrue(state.allState.hasMore)
         assertFalse(state.allState.isLoading)
         assertEquals(revisionBefore + 1L, state.catalogRevision)
+    }
+
+    @Test
+    fun `refreshLoaded refills a window longer than one page without cutting it to the cap`() = runTest(testDispatcher) {
+        // A 150-record window over a 1000-record catalogue: a 100-record page, then a 50-record append.
+        val page0 = (0 until 100).map { TvItem(id = "m-$it", title = "Movie $it") }
+        val page1 = (100 until 150).map { TvItem(id = "m-$it", title = "Movie $it") }
+        fakeLibraryRepository.itemsPages = mapOf(
+            0 to Result.success(TvItemsPage(page0, totalRecordCount = 1000, startIndex = 0)),
+            100 to Result.success(TvItemsPage(page1, totalRecordCount = 1000, startIndex = 100))
+        )
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        viewModel.loadAllItems(reset = false)
+        advanceUntilIdle()
+        assertEquals(150, viewModel.uiState.value.allState.rawItems.size)
+
+        val requestsBefore = fakeLibraryRepository.itemsRequestCount
+        val startsBefore = fakeLibraryRepository.requestedStartIndexes.size
+        viewModel.refreshVisible()
+        advanceUntilIdle()
+
+        val refreshed = viewModel.uiState.value.allState
+        val refreshStarts = fakeLibraryRepository.requestedStartIndexes.drop(startsBefore)
+        // Two paged requests refill the whole loaded 150 (a 100 page then a 50 page); the old single
+        // request capped at 100 truncated the list. Every offset stays inside the loaded window, so
+        // the refresh never walks the 1000-record catalogue.
+        assertEquals(listOf(0, 100), refreshStarts)
+        assertEquals(requestsBefore + 2, fakeLibraryRepository.itemsRequestCount)
+        assertTrue(refreshStarts.all { it < 150 })
+        assertEquals(150, refreshed.rawItems.size)
+        assertEquals(150, refreshed.items.size)
+        assertEquals(1000, refreshed.totalCount)
+        assertTrue(refreshed.hasMore)
+    }
+
+    @Test
+    fun `a refresh request that fails leaves the loaded window in place`() = runTest(testDispatcher) {
+        val page0 = (0 until 100).map { TvItem(id = "m-$it", title = "Movie $it") }
+        fakeLibraryRepository.itemsPages = mapOf(
+            0 to Result.success(TvItemsPage(page0, totalRecordCount = 1000, startIndex = 0))
+        )
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        assertEquals(100, viewModel.uiState.value.allState.rawItems.size)
+
+        // The refresh fails on its first request; the visible list must survive instead of being emptied.
+        fakeLibraryRepository.itemsPages = mapOf(0 to Result.failure(IllegalStateException("boom")))
+        viewModel.refreshVisible()
+        advanceUntilIdle()
+
+        val refreshed = viewModel.uiState.value.allState
+        assertEquals(100, refreshed.rawItems.size)
+        assertEquals(100, refreshed.items.size)
+        assertFalse(refreshed.isLoading)
     }
 
     @Test

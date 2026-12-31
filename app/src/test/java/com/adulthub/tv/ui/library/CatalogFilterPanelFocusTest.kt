@@ -1,6 +1,8 @@
 package com.adulthub.tv.ui.library
 
+import androidx.compose.ui.focus.FocusDirection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -167,13 +169,91 @@ class CatalogFilterPanelFocusTest {
     }
 
     @Test
-    fun `the docked panel leaves the list beside it readable`() {
-        assertEquals(4, filterPanelGridColumns(pickerOpen = false))
-        assertEquals(3, filterPanelGridColumns(pickerOpen = true))
+    fun `only one filter surface is docked at the right edge at a time`() {
+        assertEquals(FilterPanelSlot.NONE, filterPanelSlot(filtersOpen = false, picker = null))
+        assertEquals(FilterPanelSlot.CONTROLS, filterPanelSlot(filtersOpen = true, picker = null))
+        // Opening a catalog list keeps the single docked slot: the controls it came from are replaced,
+        // not stacked beside it, so the panel never costs the list two widths or covers it.
+        assertEquals(FilterPanelSlot.PICKER, filterPanelSlot(filtersOpen = true, picker = CatalogFilter.GENRE))
+        assertEquals(FilterPanelSlot.PICKER, filterPanelSlot(filtersOpen = false, picker = CatalogFilter.PERFORMER))
+    }
 
-        // 960 dp panel width budget, 48 dp of side padding each way, 12 dp between list and panel.
-        val gridWidth = 960f - 2 * 48f - 12f - FILTER_PANEL_WIDTH_DP
-        assertTrue(gridWidth / filterPanelGridColumns(pickerOpen = true) >= 160f)
-        assertTrue(FILTER_PANEL_WIDTH_DP <= (960 - 2 * 48) / 2)
+    @Test
+    fun `either docked surface costs the list exactly one column`() {
+        for (slot in FilterPanelSlot.entries) {
+            val expected = if (slot == FilterPanelSlot.NONE) 4 else 3
+            assertEquals(expected, filterPanelGridColumns(panelOpen = slot != FilterPanelSlot.NONE))
+        }
+    }
+
+    @Test
+    fun `the docked panel takes its width off the list instead of covering it`() {
+        // 960 dp television safe width, 48 dp of side padding each way, 12 dp between list and panel.
+        val rowWidth = 960 - 2 * 48
+        val gridWidth = rowWidth - 12 - FILTER_PANEL_WIDTH_DP
+        val gridRight = 48 + gridWidth
+        val panelLeft = gridRight + 12
+        val panelRight = panelLeft + FILTER_PANEL_WIDTH_DP
+
+        assertTrue("panel overlaps the list at $gridRight", panelLeft >= gridRight)
+        assertEquals("panel stops at the right edge of the safe area", 960 - 48, panelRight)
+        assertTrue(FILTER_PANEL_WIDTH_DP <= rowWidth / 2)
+        assertTrue(gridWidth.toFloat() / filterPanelGridColumns(panelOpen = true) >= 160f)
+    }
+
+    @Test
+    fun `the docked controls keep the cursor except towards the list`() {
+        // The panel is docked at the right edge: LEFT reaches the cards, RIGHT is the screen edge,
+        // DOWN stays inside the scrolling option list, UP hands the cursor back where it came from.
+        assertEquals(FilterPanelExit.TO_TRIGGER, filterControlsExit(FilterPanelEdge.UP, hasGridItems = true))
+        assertEquals(FilterPanelExit.TO_GRID, filterControlsExit(FilterPanelEdge.LEFT, hasGridItems = true))
+        assertEquals(FilterPanelExit.STAY, filterControlsExit(FilterPanelEdge.LEFT, hasGridItems = false))
+        assertEquals(FilterPanelExit.STAY, filterControlsExit(FilterPanelEdge.RIGHT, hasGridItems = true))
+        assertEquals(FilterPanelExit.STAY, filterControlsExit(FilterPanelEdge.DOWN, hasGridItems = true))
+
+        // Only the walk to the list may complete on its own. Every other decision has to cancel the
+        // move, because a cursor handed on with a second request inside the exit callback lands
+        // wherever the two focus changes left it instead of on the control the viewer aimed at.
+        assertFalse(filterControlsExitConsumed(FilterPanelExit.TO_GRID))
+        assertTrue(filterControlsExitConsumed(FilterPanelExit.TO_TRIGGER))
+        assertTrue(filterControlsExitConsumed(FilterPanelExit.STAY))
+    }
+
+    @Test
+    fun `only the four remote keys are an edge the panel polices`() {
+        assertEquals(FilterPanelEdge.UP, filterControlsEdge(FocusDirection.Up))
+        assertEquals(FilterPanelEdge.DOWN, filterControlsEdge(FocusDirection.Down))
+        assertEquals(FilterPanelEdge.LEFT, filterControlsEdge(FocusDirection.Left))
+        assertEquals(FilterPanelEdge.RIGHT, filterControlsEdge(FocusDirection.Right))
+
+        // A cursor the code hands on itself is not a key reaching an edge, and the wall built around the
+        // panel's options has to let it through: closing the controls onto the `Filtry` button, and
+        // giving the cursor to a card after the detail screen, are both requests made from the code.
+        // Such a request arrives with a direction that is not one of the four keys, which is exactly
+        // what the panel must not treat as an edge.
+        assertNull(filterControlsEdge(FocusDirection.Next))
+        assertNull(filterControlsEdge(FocusDirection.Previous))
+    }
+
+    @Test
+    fun `back closes the docked controls onto the button that opened them`() {
+        // TO_TRIGGER is the Filtry button in the top bar of the same catalog, never the catalog list.
+        assertEquals(FilterPanelExit.TO_TRIGGER, filterControlsBack())
+    }
+
+    @Test
+    fun `a remote round trip through the panel comes back to the button that opened it`() {
+        assertEquals(FilterPanelSlot.CONTROLS, filterPanelSlot(filtersOpen = true, picker = null))
+
+        // A catalog button inside the controls docks a picker over them, and BACK hands the slot back.
+        val entry = filterPanelEntryAnchor(rows(), "g2")
+        assertEquals(FilterPanelSlot.PICKER, filterPanelSlot(filtersOpen = true, picker = CatalogFilter.GENRE))
+        assertEquals(FilterPanelSlot.CONTROLS, filterPanelSlot(filtersOpen = true, picker = null))
+        assertEquals(FilterPanelExit.TO_TRIGGER, filterControlsBack())
+        assertEquals(FilterPanelSlot.NONE, filterPanelSlot(filtersOpen = false, picker = null))
+
+        // Reopening after the whole trip re-focuses the option chosen now, and the list kept its state.
+        assertEquals(anchoredIndex(rows(), entry), anchoredIndex(rows(), filterPanelEntryAnchor(rows(), "g2")))
+        assertEquals(3, filterPanelGridColumns(panelOpen = filterPanelSlot(filtersOpen = true, picker = null) != FilterPanelSlot.NONE))
     }
 }

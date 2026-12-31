@@ -26,7 +26,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,15 +36,17 @@ import com.adulthub.tv.data.model.DurationFilter
 import com.adulthub.tv.data.model.QualityTier
 import com.adulthub.tv.ui.components.TvPrimaryButton
 import com.adulthub.tv.ui.components.TvSecondaryButton
-import com.adulthub.tv.ui.theme.CardSurface
+import com.adulthub.tv.ui.theme.NeonPink
+import com.adulthub.tv.ui.theme.SurfaceDark
 import com.adulthub.tv.ui.theme.TextSecondary
 
 /**
- * The docked filter controls of the library tab.
+ * The filter controls docked at the right edge of the library tab, as tall as the space the tab has.
  *
- * Labels, widths, colours and the immediate-apply behaviour are the ones the viewer already knows;
- * what changed is how the D-pad arrives. The catalogue buttons are armed by the action that needs
- * them, so entering a picker and coming back out of it never depends on a timer.
+ * It is a child of the tab's row rather than an overlay, so the list gives up width for it instead of
+ * being drawn under it, and it shares the width, the chrome and the edge rules of the catalog picker
+ * that docks in the same slot. Labels, colours and the immediate-apply behaviour are the ones the
+ * viewer already knows; what changed is where the panel is and how the D-pad arrives in it.
  */
 @Composable
 internal fun AllItemsSideFilterPanel(
@@ -64,11 +66,12 @@ internal fun AllItemsSideFilterPanel(
 ) {
     Column(
         modifier = Modifier
-            .width(248.dp)
+            .width(FILTER_PANEL_WIDTH_DP.dp)
             .fillMaxHeight()
             .padding(bottom = 16.dp)
-            .background(CardSurface, RoundedCornerShape(12.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+            .background(SurfaceDark, RoundedCornerShape(12.dp))
+            .border(2.dp, NeonPink, RoundedCornerShape(12.dp))
+            .testTag(FILTER_PANEL_TEST_TAG)
             .focusProperties {
                 onExit = {
                     if (onExitDirection(requestedFocusDirection)) {
