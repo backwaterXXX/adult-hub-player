@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -124,7 +125,12 @@ class TvBufferShippedPathTest {
      * [descriptorMs] is how long the playback record takes to resolve: it names the moment the second
      * `PlayerScreen` effect fires with the session the Range requests will carry.
      */
-    private fun openFilm(source: TvBufferController, itemId: String, sessionId: String, descriptorMs: Long) {
+    private suspend fun TestScope.openFilm(
+        source: TvBufferController,
+        itemId: String,
+        sessionId: String,
+        descriptorMs: Long
+    ) {
         source.notePlaybackScope(itemId, null)
         source.kick()
         at(descriptorMs)
