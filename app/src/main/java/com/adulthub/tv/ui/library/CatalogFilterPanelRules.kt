@@ -179,11 +179,11 @@ internal enum class FilterPanelExit {
  * The edge the cursor was pushed against, or `null` when it is leaving for a reason the panel does
  * not police.
  *
- * Only the four D-pad keys aim at an edge. A request the code issues itself reports
- * [FocusDirection.Command]: closing the panel onto the `Filtry` button that opened it, or handing the
- * cursor to a card once the viewer came back from the detail screen. Those are not edges, and a wall
- * that swallowed them cancels the panel's own exit - the cursor is held inside a panel that is already
- * sliding off the screen, and the button the viewer pressed to close the filters never lights up.
+ * Only the four D-pad keys aim at an edge. A request the code issues itself - closing the panel onto the
+ * `Filtry` button that opened it, or handing the cursor to a card once the viewer came back from the
+ * detail screen - arrives with a direction that is not one of the four keys. Those are not edges, and a
+ * wall that swallowed them cancels the panel's own exit: the cursor is held inside a panel that is
+ * already sliding off the screen, and the button the viewer pressed to close the filters never lights up.
  */
 internal fun filterControlsEdge(direction: FocusDirection): FilterPanelEdge? = when (direction) {
     FocusDirection.Up -> FilterPanelEdge.UP

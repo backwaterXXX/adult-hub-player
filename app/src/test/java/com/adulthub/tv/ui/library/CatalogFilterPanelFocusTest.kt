@@ -229,8 +229,10 @@ class CatalogFilterPanelFocusTest {
         // A cursor the code hands on itself is not a key reaching an edge, and the wall built around the
         // panel's options has to let it through: closing the controls onto the `Filtry` button, and
         // giving the cursor to a card after the detail screen, are both requests made from the code.
-        assertNull(filterControlsEdge(FocusDirection.Command))
+        // Such a request arrives with a direction that is not one of the four keys, which is exactly
+        // what the panel must not treat as an edge.
         assertNull(filterControlsEdge(FocusDirection.Next))
+        assertNull(filterControlsEdge(FocusDirection.Previous))
     }
 
     @Test
