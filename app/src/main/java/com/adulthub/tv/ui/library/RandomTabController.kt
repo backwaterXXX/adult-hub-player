@@ -123,8 +123,8 @@ internal class RandomTabController(
         category = state.selectedGenre?.name,
         studio = state.selectedStudio?.name,
         performerId = state.selectedPerformer?.id,
-        minDuration = state.durationFilter.minMinutes?.takeIf { it > 0 }?.times(60),
-        maxDuration = state.durationFilter.maxMinutes?.times(60),
+        minDuration = state.durationFilter.minDurationSeconds,
+        maxDuration = state.durationFilter.maxDurationSeconds,
         quality = state.quality.queryValue
     )
 

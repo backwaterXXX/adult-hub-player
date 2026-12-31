@@ -63,8 +63,8 @@ internal fun ChannelRandomPicker(
                 scope.launch {
                     repository.drawChannelVideo(
                         channel.id,
-                        duration.minMinutes?.takeIf { it > 0 }?.times(60),
-                        duration.maxMinutes?.times(60),
+                        duration.minDurationSeconds,
+                        duration.maxDurationSeconds,
                         unwatchedOnly,
                         movie?.id,
                         excludedTags

@@ -134,9 +134,10 @@ class RandomTabControllerTest {
         advanceUntilIdle()
 
         assertTrue(ItemFilter.IS_FAVORITE in repository.lastFilters)
-        // "Short" means up to 15 minutes, so only the upper bound is sent.
+        // "Short" is under 15 minutes with no lower bound, and stops one second short of the 900
+        // MEDIUM edge so the two windows tile instead of overlapping.
         assertEquals(null, repository.lastMinDuration)
-        assertEquals(15 * 60, repository.lastMaxDuration)
+        assertEquals(15 * 60 - 1, repository.lastMaxDuration)
     }
 
     @Test

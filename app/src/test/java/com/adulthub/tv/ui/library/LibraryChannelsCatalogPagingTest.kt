@@ -3,6 +3,7 @@ package com.adulthub.tv.ui.library
 import android.app.Application
 import androidx.lifecycle.viewModelScope
 import com.adulthub.tv.data.api.AdultHubClientManager
+import com.adulthub.tv.data.local.SettingsDataStore
 import com.adulthub.tv.data.model.ChannelSortMode
 import com.adulthub.tv.data.model.DurationFilter
 import com.adulthub.tv.data.model.TvChannel
@@ -15,11 +16,14 @@ import com.adulthub.tv.data.repository.StudioRepository
 import com.adulthub.tv.data.repository.TvItemsPage
 import com.adulthub.tv.data.resolver.VideoDto
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -91,12 +95,13 @@ class LibraryChannelsCatalogPagingTest {
         Dispatchers.resetMain()
     }
 
-    private fun createViewModel() = LibraryViewModel(
+    private fun createViewModel(settings: SettingsDataStore? = null) = LibraryViewModel(
         libraryRepository = libraryRepository,
         personRepository = personRepository,
         studioRepository = studioRepository,
         channelRepository = fakeRepository,
         clientManager = clientManager,
+        settingsDataStore = settings,
         context = context
     ).also { createdViewModels += it }
 
@@ -108,11 +113,11 @@ class LibraryChannelsCatalogPagingTest {
         video(messageId = FIRST_MESSAGE_ID - index, durationSeconds = 3600 + index)
     }
 
-    private fun video(messageId: Long, durationSeconds: Int): VideoDto = VideoDto(
+    private fun video(messageId: Long, durationSeconds: Int, title: String = "Film $messageId"): VideoDto = VideoDto(
         id = "telegram:${channel.id}:$messageId:u",
         provider = "telegram",
         providerVideoId = ref(messageId),
-        title = "Film $messageId",
+        title = title,
         duration = durationSeconds.toDouble()
     )
 
@@ -261,17 +266,19 @@ class LibraryChannelsCatalogPagingTest {
 
         viewModel.setChannelDurationFilter(DurationFilter.MEDIUM)
         advanceUntilIdle()
+        // The window is exactly the label range: 900 through 60:59 (3659). It stops at 3659 so it no
+        // longer overlaps LONG's floor, and the server cannot return a 61:00 film for the label to drop.
         assertEquals(900, fakeRepository.catalogRequests.last().minDurationSeconds)
-        assertEquals(3660, fakeRepository.catalogRequests.last().maxDurationSeconds)
-        // The window reaches the inclusive 61:00 so the server cannot hide a matching film,
-        // while the label predicate still has the final word on what the viewer sees.
+        assertEquals(3659, fakeRepository.catalogRequests.last().maxDurationSeconds)
         assertEquals(listOf(900.0, 3599.0, 3600.0, 3601.0, 3659.0), channelsState().channelVideos.map { it.duration })
 
         viewModel.setChannelDurationFilter(DurationFilter.SHORT)
         advanceUntilIdle()
-        assertEquals(60, fakeRepository.catalogRequests.last().minDurationSeconds)
-        assertEquals(900, fakeRepository.catalogRequests.last().maxDurationSeconds)
-        assertEquals(listOf(60.0, 899.0), channelsState().channelVideos.map { it.duration })
+        // "<15m" has no lower bound, so the 1..59 second films the old min=60 hid are now visible, and
+        // the window stops at 899 instead of reaching into MEDIUM's 900.
+        assertNull(fakeRepository.catalogRequests.last().minDurationSeconds)
+        assertEquals(899, fakeRepository.catalogRequests.last().maxDurationSeconds)
+        assertEquals(listOf(59.0, 60.0, 899.0), channelsState().channelVideos.map { it.duration })
     }
 
     @Test
@@ -357,16 +364,28 @@ class LibraryChannelsCatalogPagingTest {
     }
 
     @Test
-    fun `a page the label predicate empties advances instead of stalling`() = runTest(testDispatcher) {
-        // A hundred films of exactly 61:00 head the channel: the medium window includes them so
-        // the server cannot drop a matching film, and the label puts every one of them out.
-        fakeRepository.store = (0 until 100).map { video(messageId = FIRST_MESSAGE_ID - it, durationSeconds = 3660) } +
-            (100 until 200).map { video(messageId = FIRST_MESSAGE_ID - it, durationSeconds = 900 + it) }
-        val viewModel = createViewModel()
+    fun `a page the tag exclusions empty advances instead of stalling`() = runTest(testDispatcher) {
+        // Every film is mid-length so the medium window serves all of them. The hundred that head the
+        // channel are excluded by tag, so the first catalogue page comes back with nothing visible in
+        // it; paging has to move on instead of stalling on an empty result.
+        fakeRepository.store = (0 until 100).map {
+            video(messageId = FIRST_MESSAGE_ID - it, durationSeconds = 1500, title = "Film block $it")
+        } + (100 until 200).map {
+            video(messageId = FIRST_MESSAGE_ID - it, durationSeconds = 1500, title = "Film keep $it")
+        }
+        val excludedTags = MutableStateFlow<Set<String>>(emptySet())
+        val settings = mockk<SettingsDataStore>(relaxed = true)
+        every { settings.excludedTags } returns excludedTags
+        every { settings.resolverBaseUrl } returns flowOf("")
+        every { settings.channelSortMode } returns flowOf(ChannelSortMode.entries.first())
+        every { settings.hiddenChannelIds } returns flowOf(emptySet())
+        val viewModel = createViewModel(settings)
         advanceUntilIdle()
-        viewModel.selectChannel(channel)
+        excludedTags.value = setOf("block")
         advanceUntilIdle()
 
+        viewModel.selectChannel(channel)
+        advanceUntilIdle()
         viewModel.setChannelDurationFilter(DurationFilter.MEDIUM)
         advanceUntilIdle()
 

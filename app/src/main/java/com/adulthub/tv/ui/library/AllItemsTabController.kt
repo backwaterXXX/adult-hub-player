@@ -7,12 +7,12 @@ import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.QualityTier
 import com.adulthub.tv.data.model.SortOrder
 import com.adulthub.tv.data.model.TvCategory
+import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPerson
 import com.adulthub.tv.data.model.TvStudio
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.PersonRepository
 import com.adulthub.tv.data.repository.StudioRepository
-import com.adulthub.tv.data.repository.TvItemsPage
 import com.adulthub.tv.ui.components.userFacingMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -158,8 +158,7 @@ internal class AllItemsTabController(
             }
             // Send the whole range to the backend so "under 15 minutes" is not
             // filtered down to whatever the first page happened to contain.
-            val minDuration = currentState.durationFilter.minMinutes?.takeIf { it > 0 }?.times(60)
-            val maxDuration = currentState.durationFilter.maxMinutes?.times(60)
+            val (minDuration, maxDuration) = currentState.durationFilter.serverWindow()
             val result = libraryRepository.getItems(
                 startIndex = startIndex,
                 limit = currentState.pageSize,
@@ -238,58 +237,80 @@ internal class AllItemsTabController(
      * visible items on screen until the answer arrives so focus and scroll survive.
      */
     fun refreshLoaded() {
-        val currentState = uiState.value.allState
-        if (currentState.items.isEmpty() || currentState.isLoading) return
+        val snapshot = uiState.value.allState
+        if (snapshot.items.isEmpty() || snapshot.isLoading) return
         allItemsGeneration += 1
         allItemsLoadJob?.cancel()
         allItemsRequestInFlight = false
         val generation = allItemsGeneration
-        val loadedCount = currentState.rawItems.size.coerceAtLeast(currentState.items.size)
-            .coerceIn(1, 100)
+        // The number of server records already consumed. The old single request capped its limit at
+        // 100, so refreshing a longer list silently truncated it; paging refills every loaded record
+        // without pulling the whole catalogue. nextStartIndex is the offset the loader advanced to.
+        val loadedRecords = maxOf(snapshot.nextStartIndex, snapshot.rawItems.size)
+        val filters = allItemsFilterSet(snapshot)
+        val (minDuration, maxDuration) = snapshot.durationFilter.serverWindow()
         allItemsRequestInFlight = true
         allItemsLoadJob = scope.launch {
-            val filters = allItemsFilterSet(currentState)
-            val result = libraryRepository.getItems(
-                startIndex = 0,
-                limit = loadedCount,
-                sortBy = currentState.sortBy,
-                sortOrder = currentState.sortOrder,
-                filters = filters,
-                genreIds = listOfNotNull(currentState.selectedGenre?.id?.toUuidOrNull()),
-                studioIds = listOfNotNull(currentState.selectedStudio?.id?.toUuidOrNull()),
-                personIds = listOfNotNull(currentState.selectedPerformer?.id?.toUuidOrNull()),
-                category = currentState.selectedGenre?.name,
-                studio = currentState.selectedStudio?.name,
-                performerId = currentState.selectedPerformer?.id,
-                minDuration = currentState.durationFilter.minMinutes?.takeIf { it > 0 }?.times(60),
-                maxDuration = currentState.durationFilter.maxMinutes?.times(60),
-                quality = currentState.quality.queryValue
-            )
-            if (generation != allItemsGeneration) return@launch
+            val refreshedRaw = ArrayList<TvItem>(loadedRecords)
+            var offset = 0
+            var total = snapshot.totalCount
+            while (offset < loadedRecords) {
+                val pageLimit = minOf(loadedRecords - offset, MAX_REFRESH_PAGE)
+                val result = libraryRepository.getItems(
+                    startIndex = offset,
+                    limit = pageLimit,
+                    sortBy = snapshot.sortBy,
+                    sortOrder = snapshot.sortOrder,
+                    filters = filters,
+                    genreIds = listOfNotNull(snapshot.selectedGenre?.id?.toUuidOrNull()),
+                    studioIds = listOfNotNull(snapshot.selectedStudio?.id?.toUuidOrNull()),
+                    personIds = listOfNotNull(snapshot.selectedPerformer?.id?.toUuidOrNull()),
+                    category = snapshot.selectedGenre?.name,
+                    studio = snapshot.selectedStudio?.name,
+                    performerId = snapshot.selectedPerformer?.id,
+                    minDuration = minDuration,
+                    maxDuration = maxDuration,
+                    quality = snapshot.quality.queryValue
+                )
+                if (generation != allItemsGeneration) {
+                    allItemsRequestInFlight = false
+                    return@launch
+                }
+                // Any failure leaves the already-shown list untouched rather than truncating it.
+                val page = result.getOrElse {
+                    allItemsRequestInFlight = false
+                    return@launch
+                }
+                refreshedRaw += page.items
+                total = page.totalRecordCount
+                val consumed = page.fetchedItemCount
+                offset += consumed
+                if (consumed == 0 || consumed < pageLimit) break
+            }
+            applyRefreshedPage(refreshedRaw, total, offset, snapshot)
             allItemsRequestInFlight = false
-            result.onSuccess { page -> applyRefreshedPage(page, currentState) }
         }
     }
 
-    private fun applyRefreshedPage(page: TvItemsPage, snapshot: AllItemsTabState) {
+    private fun applyRefreshedPage(refreshedRaw: List<TvItem>, total: Int, nextStart: Int, snapshot: AllItemsTabState) {
         uiState.update { state ->
             if (!state.allState.matchesRefreshSnapshot(snapshot)) {
                 state
             } else {
                 val filtered = applyAllItemsFilters(
-                    page.items,
+                    refreshedRaw,
                     state.allState.durationFilter,
                     if (state.allState.hiddenOnly) emptySet() else state.allState.excludedTags,
                     state.allState.unwatchedOnly
                 )
                 state.copy(
                     allState = state.allState.copy(
-                        rawItems = page.items,
+                        rawItems = refreshedRaw,
                         items = filtered,
-                        totalCount = page.totalRecordCount,
+                        totalCount = total,
                         startIndex = 0,
-                        nextStartIndex = page.nextStartIndex,
-                        hasMore = page.nextStartIndex < page.totalRecordCount,
+                        nextStartIndex = nextStart,
+                        hasMore = nextStart < total,
                         isLoading = false,
                         isLoadingMore = false,
                         errorMessage = null
@@ -363,6 +384,7 @@ internal class AllItemsTabController(
         scope.launch {
             val filters = uiState.value.allState
             val generation = allItemsGeneration
+            val (minDuration, maxDuration) = filters.durationFilter.serverWindow()
             val item = libraryRepository.getRandomItemFiltered(
                 genreIds = listOfNotNull(filters.selectedGenre?.id?.toUuidOrNull()),
                 studioIds = listOfNotNull(filters.selectedStudio?.id?.toUuidOrNull()),
@@ -370,8 +392,8 @@ internal class AllItemsTabController(
                 genres = listOfNotNull(filters.selectedGenre?.name),
                 studios = listOfNotNull(filters.selectedStudio?.name),
                 performerId = filters.selectedPerformer?.id,
-                minDuration = filters.durationFilter.minMinutes?.takeIf { it > 0 }?.times(60),
-                maxDuration = filters.durationFilter.maxMinutes?.times(60),
+                minDuration = minDuration,
+                maxDuration = maxDuration,
                 quality = filters.quality.queryValue,
                 excludedTags = filters.excludedTags,
                 filters = buildSet {
@@ -389,6 +411,9 @@ internal class AllItemsTabController(
         }
     }
 }
+
+/** Largest `limit` a single refresh request sends; longer loaded windows are refilled page by page. */
+private const val MAX_REFRESH_PAGE = 100
 
 private fun allItemsFilterSet(state: AllItemsTabState): Set<ItemFilter> = buildSet {
     if (state.hiddenOnly) add(ItemFilter.IS_HIDDEN)

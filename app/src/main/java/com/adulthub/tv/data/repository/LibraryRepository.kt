@@ -128,13 +128,17 @@ open class LibraryRepository(
                 maxDuration = maxDuration,
                 quality = quality,
                 isFavorite = isFavorite,
-                hiddenOnly = true.takeIf { ItemFilter.IS_HIDDEN in filters }
+                hiddenOnly = true.takeIf { ItemFilter.IS_HIDDEN in filters },
+                // "Unwatched" is filtered server-side before paging so every page is full, the
+                // returned totalCount is the unwatched total, and the offset advances over the
+                // matching set. Filtering it after the page left the list short/empty and the count raw.
+                unwatchedOnly = true.takeIf { ItemFilter.IS_UNPLAYED in filters }
             )
 
+            // IS_PLAYED has no server-side parameter, so it is still narrowed here; it pages over
+            // the raw range like before, but the unwatched path above no longer needs this pass.
             var items = response.items.map { it.toTvItem(baseUrl) }
-            if (filters.contains(ItemFilter.IS_UNPLAYED)) {
-                items = items.filter { !it.isPlayed }
-            } else if (filters.contains(ItemFilter.IS_PLAYED)) {
+            if (ItemFilter.IS_PLAYED in filters) {
                 items = items.filter { it.isPlayed }
             }
 
