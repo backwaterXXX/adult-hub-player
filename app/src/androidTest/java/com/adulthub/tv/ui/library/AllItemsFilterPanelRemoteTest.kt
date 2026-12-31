@@ -122,6 +122,7 @@ class AllItemsFilterPanelRemoteTest {
                 }
 
                 FilterPanelExit.TO_GRID -> runCatching { gridFocus.requestFocus() }
+
                 FilterPanelExit.STAY -> Unit
             }
         }

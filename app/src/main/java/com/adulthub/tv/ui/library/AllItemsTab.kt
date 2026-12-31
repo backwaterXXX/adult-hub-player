@@ -169,6 +169,7 @@ fun AllItemsTab(
             }
 
             FilterPanelExit.TO_GRID -> runCatching { gridFocusRequester.requestFocus() }
+
             FilterPanelExit.STAY -> Unit
         }
     }
