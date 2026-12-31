@@ -190,6 +190,31 @@ jobs:
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -accel off -memory 2048
           script: ./gradlew connectedTvDebugAndroidTest --no-daemon
 
+      - name: Print the connected test results
+        # TEMPORARY FOR panel43, REVERT BEFORE MERGE. AGP prints neither test names nor assertion
+        # messages for connected tests, so a red lane cannot be read from the job log at all. This
+        # dumps one line per test case plus the failure text, and nothing when the lane is green.
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+
+          paths = sorted(set(glob.glob('app/build/outputs/androidTest-results/**/*.xml', recursive=True)) |
+                         set(glob.glob('app/build/reports/androidTests/**/*.xml', recursive=True)))
+          print('result xml:', len(paths))
+          for path in paths:
+              print('==', path)
+              for case in ET.parse(path).getroot().iter('testcase'):
+                  label = '%s#%s' % (case.get('classname'), case.get('name'))
+                  problems = [child for child in case if child.tag in ('failure', 'error')]
+                  print('%s time=%s problems=%d' % (label, case.get('time'), len(problems)))
+                  for problem in problems:
+                      print('  %s: %s' % (problem.tag, problem.get('message')))
+                      for line in (problem.text or '').splitlines()[:30]:
+                          print('   ', line)
+          PY
+
   dependency-review:
     name: Dependency Review
     # The action needs a dependency graph, which this account cannot enable, so
