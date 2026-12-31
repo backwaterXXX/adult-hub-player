@@ -335,8 +335,14 @@ class AllItemsFilterPanelRemoteTest {
 
     private fun windowBounds(): Rect = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
 
+    /** [dp] in pixels, plus a hair of slack for the rounding of a layout pass. */
+    private fun insetPx(dp: Float): Float = dp * strings.resources.displayMetrics.density + 2f
+
     /** The harness indents the tab by 12 dp, the same way the tab indents itself by 48 dp. */
-    private fun edgeTolerancePx(): Float = 12f * strings.resources.displayMetrics.density + 2f
+    private fun sideInsetPx(): Float = insetPx(12f)
+
+    /** The docked controls give up 16 dp under their own background, so they stop that far short. */
+    private fun panelBottomInsetPx(): Float = insetPx(16f)
 
     @Test
     fun pressingFiltersDocksThePanelAtTheRightEdgeAndTakesTheCursor() {
@@ -350,11 +356,11 @@ class AllItemsFilterPanelRemoteTest {
         val panel = panelBounds()
         val list = boundsOf("Poster")
         val window = windowBounds()
-        val edge = edgeTolerancePx()
+        val side = sideInsetPx()
         assertFalse("the panel covers the list: $panel vs $list", panel.intersects(list))
         assertTrue("the panel is not beside the list: $panel vs $list", panel.left >= list.right)
-        assertTrue("the panel stops short of the right edge: $panel", panel.right >= window.right - edge)
-        assertTrue("the panel is not as tall as the space it has: $panel vs $window", panel.bottom >= window.bottom - edge)
+        assertTrue("the panel stops short of the right edge: $panel", panel.right >= window.right - side)
+        assertTrue("the panel is not as tall as the space it has: $panel vs $window", panel.bottom >= window.bottom - panelBottomInsetPx())
         assertTrue("the last control is inside the panel: $panel", panel.contains(boundsOf(performerLabel).center))
     }
 
