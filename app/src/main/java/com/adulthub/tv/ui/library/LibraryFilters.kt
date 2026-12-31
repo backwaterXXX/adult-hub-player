@@ -27,8 +27,7 @@ internal fun applyAllItemsFilters(
 }
 
 /** Catalogue duration in whole seconds, derived from the authoritative tick count when present. */
-private fun TvItem.durationSeconds(): Double? =
-    runtimeTicks?.let { it / 10_000_000L }?.toDouble() ?: runtimeMinutes?.let { it * 60.0 }
+private fun TvItem.durationSeconds(): Double? = runtimeTicks?.let { it / 10_000_000L }?.toDouble() ?: runtimeMinutes?.let { it * 60.0 }
 
 internal fun applyChannelFilters(
     videos: List<VideoDto>,
