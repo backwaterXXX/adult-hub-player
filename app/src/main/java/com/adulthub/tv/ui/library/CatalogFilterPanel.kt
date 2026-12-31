@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +39,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,13 +59,28 @@ import com.adulthub.tv.ui.theme.SurfaceDark
 import com.adulthub.tv.ui.theme.TextSecondary
 
 /**
+ * Frames a cursor hand-off keeps asking for, long enough to outlast the slide a closing panel animates.
+ */
+private const val FOCUS_HANDOFF_FRAMES = 32
+
+/**
  * Hands the D-pad to [requester] once its node is on screen.
  *
  * A focus request issued while the target node is not attached yet is dropped, which is what made
  * the old filter window impossible to enter. Arming the request instead of scheduling it means the
- * cursor arrives as soon as the control exists, with no wait a slow television could miss. The
- * placement flag survives re-arming, so a control that never left the screen is served at once and
- * a control that still has to be laid out is served by its first placement.
+ * cursor arrives as soon as the control exists, with no wait a slow television could miss.
+ *
+ * The placement is recorded whether or not the request is armed, because the two cases the panel
+ * serves are different: a control that has to be composed first is served by its first placement,
+ * while a control that never left the layout - the `Filtry` button the cursor returns to - is placed
+ * again on the very same pixels, and a placement that did not move is not reported. Only a hook that
+ * was there while the control waited knows that it is on screen, so arming the request late is enough
+ * to serve it at once.
+ *
+ * The request is asked for again on every frame the cursor has not moved, bounded by
+ * [FOCUS_HANDOFF_FRAMES], because the cursor can still be held by the surface that is handing it over:
+ * panel controls that are sliding off the screen keep their own edge wall up until the animation is
+ * done, and a request landing inside that window has to be made again once the way is clear.
  */
 @Composable
 internal fun Modifier.focusOnAttach(
@@ -74,12 +91,14 @@ internal fun Modifier.focusOnAttach(
     var placed by remember(requester) { mutableStateOf(false) }
     LaunchedEffect(armed, placed) {
         if (armed && placed) {
-            runCatching { requester.requestFocus() }
+            var framesLeft = FOCUS_HANDOFF_FRAMES
+            while (!runCatching { requester.requestFocus() }.getOrDefault(false) && framesLeft-- > 0) {
+                withFrameMillis { }
+            }
             onServed()
         }
     }
-    val placementHook = if (armed) Modifier.onGloballyPositioned { if (!placed) placed = true } else Modifier
-    return then(placementHook)
+    return then(Modifier.onGloballyPositioned { if (!placed) placed = true })
 }
 
 /**
@@ -138,6 +157,7 @@ internal fun CatalogFilterPanel(
             .padding(vertical = 8.dp)
             .background(SurfaceDark, RoundedCornerShape(12.dp))
             .border(2.dp, NeonPink, RoundedCornerShape(12.dp))
+            .testTag(FILTER_PANEL_TEST_TAG)
             .onFocusChanged { panelHasFocus = it.hasFocus }
             .focusProperties {
                 // The grid must not take the cursor away mid-operation; BACK and Close are the exits.
