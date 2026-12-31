@@ -150,8 +150,9 @@ fun AllItemsTab(
         }
     }
 
-    // The docked panel consumes every exit and decides where the cursor goes, so neither the list nor
-    // the top bar can take it away while the viewer is working through the filters.
+    // The docked panel decides what happens at each of its edges, so the top bar and the screen edge
+    // cannot take the cursor away while the viewer is working through the filters. Only the edge that
+    // aims at the list lets the key through, and the panel stays docked while the cursor browses there.
     val controlsEdge: (FocusDirection) -> FilterPanelEdge? = { direction ->
         when (direction) {
             FocusDirection.Up -> FilterPanelEdge.UP
@@ -161,17 +162,18 @@ fun AllItemsTab(
             else -> null
         }
     }
-    val handCursorOver: (FilterPanelExit) -> Unit = { exit ->
+    val handCursorOver: (FilterPanelExit) -> Boolean = { exit ->
         when (exit) {
             FilterPanelExit.TO_TRIGGER -> {
                 returnFocusToFiltersButton = true
                 filtersOpen = false
             }
 
-            FilterPanelExit.TO_GRID -> runCatching { gridFocusRequester.requestFocus() }
-
-            FilterPanelExit.STAY -> Unit
+            // The list is the neighbour the key was aiming at, so this move needs no state change and
+            // no second focus request issued in the middle of the first one.
+            FilterPanelExit.TO_GRID, FilterPanelExit.STAY -> Unit
         }
+        filterControlsExitConsumed(exit)
     }
     val activeFilterCount = listOf(
         state.favoritesOnly,
@@ -462,8 +464,7 @@ fun AllItemsTab(
                         onExitDirection = { direction ->
                             controlsEdge(direction)?.let { edge ->
                                 handCursorOver(filterControlsExit(edge, hasGridItems))
-                            }
-                            true
+                            } ?: true
                         },
                         onToggleFavorites = onToggleFavorites,
                         onToggleUnwatched = onToggleUnwatched,

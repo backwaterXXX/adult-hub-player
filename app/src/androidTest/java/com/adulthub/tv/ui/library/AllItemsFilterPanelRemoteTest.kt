@@ -121,17 +121,16 @@ class AllItemsFilterPanelRemoteTest {
         var selected by remember { mutableStateOf(startSelected) }
         var state by remember { mutableStateOf(AllItemsTabState()) }
         val slot = filterPanelSlot(filtersOpen, picker)
-        val handCursorOver: (FilterPanelExit) -> Unit = { exit ->
+        val handCursorOver: (FilterPanelExit) -> Boolean = { exit ->
             when (exit) {
                 FilterPanelExit.TO_TRIGGER -> {
                     returnToTrigger = true
                     filtersOpen = false
                 }
 
-                FilterPanelExit.TO_GRID -> runCatching { gridFocus.requestFocus() }
-
-                FilterPanelExit.STAY -> Unit
+                FilterPanelExit.TO_GRID, FilterPanelExit.STAY -> Unit
             }
+            filterControlsExitConsumed(exit)
         }
 
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
@@ -186,7 +185,7 @@ class AllItemsFilterPanelRemoteTest {
                             onExitEdge = { direction ->
                                 controlsEdgeOf(direction)?.let { edge ->
                                     handCursorOver(filterControlsExit(edge, hasGridItems = true))
-                                }
+                                } ?: true
                             },
                             onOpenPicker = { catalogFilter -> picker = catalogFilter },
                             onToggleFavorites = { state = state.copy(favoritesOnly = !state.favoritesOnly) },
@@ -241,7 +240,7 @@ class AllItemsFilterPanelRemoteTest {
         onFirstServed: () -> Unit,
         pickerToFocus: CatalogFilter?,
         onPickerFocusServed: () -> Unit,
-        onExitEdge: (FocusDirection) -> Unit,
+        onExitEdge: (FocusDirection) -> Boolean,
         onOpenPicker: (CatalogFilter) -> Unit,
         onToggleFavorites: () -> Unit,
         onToggleUnwatched: () -> Unit
@@ -254,11 +253,8 @@ class AllItemsFilterPanelRemoteTest {
             onFocusFirstServed = onFirstServed,
             pickerToFocus = pickerToFocus,
             onPickerFocusServed = onPickerFocusServed,
-            // The docked panel consumes every edge; the rules say where the surviving ones go.
-            onExitDirection = { direction ->
-                onExitEdge(direction)
-                true
-            },
+            // The rules say which edge the panel keeps and which one the key finishes walking itself.
+            onExitDirection = onExitEdge,
             onToggleFavorites = onToggleFavorites,
             onToggleUnwatched = onToggleUnwatched,
             onSelectQuality = {},
@@ -409,7 +405,8 @@ class AllItemsFilterPanelRemoteTest {
 
         pressOn(favoritesLabel, Key.DirectionLeft)
 
-        // The list is the neighbour on the left, so the cursor arrives there and the panel stays docked.
+        // The list is the neighbour on the left, so the key walks the cursor there itself and the
+        // panel stays docked beside it instead of closing behind the cursor.
         composeRule.onNodeWithText("Poster").assertIsFocused()
         composeRule.onNodeWithText(performerLabel).assertExists()
     }

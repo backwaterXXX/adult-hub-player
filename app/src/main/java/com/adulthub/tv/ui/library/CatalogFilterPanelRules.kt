@@ -165,7 +165,7 @@ internal enum class FilterPanelExit {
     /** Close the panel and give the cursor back to the button that opened it. */
     TO_TRIGGER,
 
-    /** Give the cursor to the list beside the panel and keep the panel docked. */
+    /** Let the key walk the cursor to the list beside the panel and keep the panel docked. */
     TO_GRID,
 
     /** Keep the cursor inside the panel. */
@@ -185,6 +185,17 @@ internal fun filterControlsExit(edge: FilterPanelEdge, hasGridItems: Boolean): F
     FilterPanelEdge.LEFT -> if (hasGridItems) FilterPanelExit.TO_GRID else FilterPanelExit.STAY
     FilterPanelEdge.DOWN, FilterPanelEdge.RIGHT -> FilterPanelExit.STAY
 }
+
+/**
+ * Whether [exit] has to stop the key that produced it.
+ *
+ * [FilterPanelExit.TO_GRID] is the only exit a key may finish on its own: the list is the neighbour
+ * the D-pad was aiming at, so the cursor walks there inside the very move that is leaving the panel.
+ * Asking for it from inside the exit callback instead would be a second focus change issued in the
+ * middle of the first one, and the viewer would end up wherever the two left the cursor. Every other
+ * decision keeps the cursor inside the panel, so the move has to be cancelled.
+ */
+internal fun filterControlsExitConsumed(exit: FilterPanelExit): Boolean = exit != FilterPanelExit.TO_GRID
 
 /**
  * BACK inside the docked filter controls: the panel closes and the cursor goes back to the button that

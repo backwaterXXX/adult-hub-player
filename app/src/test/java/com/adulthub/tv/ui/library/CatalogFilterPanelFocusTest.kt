@@ -1,6 +1,7 @@
 package com.adulthub.tv.ui.library
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -208,6 +209,13 @@ class CatalogFilterPanelFocusTest {
         assertEquals(FilterPanelExit.STAY, filterControlsExit(FilterPanelEdge.LEFT, hasGridItems = false))
         assertEquals(FilterPanelExit.STAY, filterControlsExit(FilterPanelEdge.RIGHT, hasGridItems = true))
         assertEquals(FilterPanelExit.STAY, filterControlsExit(FilterPanelEdge.DOWN, hasGridItems = true))
+
+        // Only the walk to the list may complete on its own. Every other decision has to cancel the
+        // move, because a cursor handed on with a second request inside the exit callback lands
+        // wherever the two focus changes left it instead of on the control the viewer aimed at.
+        assertFalse(filterControlsExitConsumed(FilterPanelExit.TO_GRID))
+        assertTrue(filterControlsExitConsumed(FilterPanelExit.TO_TRIGGER))
+        assertTrue(filterControlsExitConsumed(FilterPanelExit.STAY))
     }
 
     @Test
