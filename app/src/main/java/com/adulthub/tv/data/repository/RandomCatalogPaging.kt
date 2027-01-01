@@ -83,12 +83,18 @@ internal fun applyPlayedStateFilter(items: List<TvItem>, filters: Set<ItemFilter
  * error instead of silently degrading the draw to `sort=latest`.
  */
 internal fun randomRequestUnsupported(error: Throwable): Boolean {
-    if (error !is HttpException) return false
-    val code = error.code()
-    if (code in UNSUPPORTED_RANDOM_STATUS_CODES) return true
-    if (code !in REJECTED_PARAMETER_STATUS_CODES) return false
+    val rejection = error as? HttpException ?: return false
+    return when (rejection.code()) {
+        in UNSUPPORTED_RANDOM_STATUS_CODES -> true
+        in REJECTED_PARAMETER_STATUS_CODES -> bodyNamesRandomParameter(rejection)
+        else -> false
+    }
+}
+
+/** A rejected request only means "no random sort" when it names one of the random parameters. */
+private fun bodyNamesRandomParameter(error: HttpException): Boolean {
     val body = runCatching { error.response()?.errorBody()?.string() }.getOrNull() ?: return false
-    return RANDOM_PARAMETER_WORDS.any { body.contains(it, ignoreCase = true) }
+    return RANDOM_PARAMETER_WORDS.any { word -> body.contains(word, ignoreCase = true) }
 }
 
 internal suspend fun requestSeededOrNull(
@@ -346,19 +352,24 @@ internal suspend fun drawUniformItem(
     random: kotlin.random.Random = kotlin.random.Random.Default
 ): TvItem? {
     val narrowed = query.copy(startIndex = 0, limit = candidates.coerceIn(1, MAX_CATALOG_PAGE_SIZE), refresh = true)
-    repeat(MAX_RANDOM_DRAW_ATTEMPTS) {
+    var pick: TvItem? = null
+    var unsupported = false
+    var exhausted = false
+    var attempt = 0
+    // A candidate that does not match is worth a fresh ordering; an empty catalogue is an answer and a
+    // server without `sort=random` belongs to the legacy walk, so neither keeps the draw asking.
+    while (!unsupported && !exhausted && pick == null && attempt < MAX_RANDOM_DRAW_ATTEMPTS) {
+        attempt += 1
         val response = runCatching { seededVideos(api, narrowed) }
-            .getOrElse { error ->
-                if (randomRequestUnsupported(error)) {
-                    return drawLegacyUniformItem(api, baseUrl, narrowed, matches, random)
-                }
-                throw error
-            }
-        val pick = response.items.map { it.toTvItem(baseUrl) }.dropPlayed(query.filters).firstOrNull(matches)
-        if (pick != null) return pick
-        if (response.totalCount <= 0) return null
+            .getOrElse { error -> if (randomRequestUnsupported(error)) null else throw error }
+        if (response == null) {
+            unsupported = true
+        } else {
+            pick = response.items.map { it.toTvItem(baseUrl) }.dropPlayed(query.filters).firstOrNull(matches)
+            exhausted = pick == null && response.totalCount <= 0
+        }
     }
-    return null
+    return if (unsupported) drawLegacyUniformItem(api, baseUrl, narrowed, matches, random) else pick
 }
 
 /** A limit of one is enough unless a filter the server does not know has to narrow the answer. */
@@ -372,15 +383,17 @@ private suspend fun drawLegacyUniformItem(
     random: kotlin.random.Random
 ): TvItem? {
     val total = latestVideos(api, query, offset = 0, limit = 1).totalCount
-    if (total <= 0) return null
     val draw = fallbackDrawRandom(query, random)
-    repeat(MAX_LEGACY_DRAW_ATTEMPTS) {
-        val offset = if (total <= 1) 0 else draw.nextInt(total)
-        val item = latestVideos(api, query, offset = offset, limit = 1).items
+    var pick: TvItem? = null
+    var attempt = 0
+    // The probe read the filtered total, so every attempt is one uniform position in it rather than a
+    // window of the newest films; an empty catalogue is answered by the probe alone.
+    while (pick == null && total > 0 && attempt < MAX_LEGACY_DRAW_ATTEMPTS) {
+        attempt += 1
+        pick = latestVideos(api, query, offset = if (total <= 1) 0 else draw.nextInt(total), limit = 1).items
             .map { it.toTvItem(baseUrl) }
             .dropPlayed(query.filters)
             .firstOrNull(matches)
-        if (item != null) return item
     }
-    return null
+    return pick
 }

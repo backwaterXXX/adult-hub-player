@@ -84,12 +84,13 @@ class RandomDistributionTest {
         val api = server.api()
         val stream = Random(11)
 
-        // Each query is one probe (`offset=0`) plus the position it picked, so the pairs split apart.
+        // A legacy draw is three requests: the rejected `sort=random`, the total probe and the picked
+        // position, so the drawn offset is the last record of every triple.
         repeat(1200) {
             drawUniformItem(api, baseUrl, RandomPageQuery(startIndex = 0, limit = 1, refresh = true), candidates = 1, random = stream) { true }
         }
 
-        val offsets = server.requests.chunked(2).map { pair -> pair.last().offset }
+        val offsets = server.requests.chunked(3).map { draw -> draw.last().offset }
         assertEquals(1200, offsets.size)
         assertTrue("only ${offsets.toSet().size} distinct positions were ever asked for", offsets.toSet().size >= 100)
         assertTrue("the far half of the catalogue must be drawn often too", offsets.count { it >= 60 } >= 250)
