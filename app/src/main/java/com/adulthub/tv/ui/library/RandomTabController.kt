@@ -12,6 +12,8 @@ import com.adulthub.tv.data.model.TvStudio
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.TvItemsPage
 import com.adulthub.tv.ui.components.userFacingMessage
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,51 +26,63 @@ internal const val RANDOM_PAGE_SIZE = 40
 /** Empty samples in a row before the tab stops offering "Load more". */
 internal const val RANDOM_MAX_EMPTY_SAMPLES = 3
 
+/** Upper bound on sequential refill requests for a single page draw. */
+internal const val RANDOM_MAX_FETCH_ATTEMPTS = 8
+
 /**
- * Owns the Random tab: every request walks the catalogue at a random offset
- * instead of in order, so the tab shows a new slice of the library each time.
+ * Owns the Random tab: every session uses the server's seeded random ordering
+ * (`sort=random`) and advances sequentially with that same seed across pages so
+ * items do not duplicate or shrink the grid. An explicit shuffle starts a new
+ * session with a fresh seed and `refresh=true`.
  *
  * Filters behave like the All tab (duration bounds and the favorite/unplayed
- * flags travel to the server, the rest is applied locally), a sample is shuffled
- * before it reaches the grid, and appending drops ids that are already shown — a
- * random offset can overlap the previous page.
+ * flags travel to the server, the rest is applied locally), and any duplicates
+ * or filtered-out entries are topped up within a bounded refill loop.
  */
 internal class RandomTabController(
     private val scope: CoroutineScope,
     private val uiState: MutableStateFlow<LibraryUiState>,
     private val libraryRepository: LibraryRepository,
     private val context: Application,
-    private val randomOffset: (Int) -> Int = { bound -> kotlin.random.Random.nextInt(bound) }
+    private val seedFactory: () -> String = { UUID.randomUUID().toString() }
 ) {
 
     private var loadJob: Job? = null
     private var generation = 0L
+    private var requestInFlight = false
     private var emptySamples = 0
+    private var currentSeed: String? = null
 
-    fun loadRandom(reset: Boolean) {
+    fun loadRandom(reset: Boolean, refresh: Boolean = false) {
         val state = uiState.value.randomState
-        if (!reset && (state.isLoading || state.isLoadingMore || !state.hasMore)) return
+        val busy = requestInFlight || state.isLoading || state.isLoadingMore
+        if (!reset && (busy || !state.hasMore)) return
+        val previousSeed = currentSeed
         if (reset) {
             generation += 1
             loadJob?.cancel()
+            requestInFlight = false
             emptySamples = 0
+            currentSeed = null
         }
         val currentGeneration = generation
+        val requestedSeed = if (reset) nextSeed(previousSeed) else currentSeed ?: nextSeed(null)
+        val startOffset = if (reset) 0 else state.nextStartIndex
+        val requestRefresh = reset && refresh
+        requestInFlight = true
         loadJob = scope.launch {
-            markLoading(reset)
-            val filters = uiState.value.randomState
-            val result = if (reset) fetchFirstPage(filters) else fetchNextPage(filters)
-            if (currentGeneration != generation) return@launch
-            var shouldAutoFetch = false
-            uiState.update { current ->
-                val updated = applyResult(current, reset, result)
-                shouldAutoFetch = result.isSuccess &&
-                    updated.randomState.items.isEmpty() &&
-                    updated.randomState.hasMore
-                updated
-            }
-            if (shouldAutoFetch) {
-                loadRandom(reset = false)
+            try {
+                executeLoad(
+                    currentGeneration = currentGeneration,
+                    reset = reset,
+                    startOffset = startOffset,
+                    requestedSeed = requestedSeed,
+                    requestRefresh = requestRefresh
+                )
+            } finally {
+                if (currentGeneration == generation) {
+                    requestInFlight = false
+                }
             }
         }
     }
@@ -77,60 +91,171 @@ internal class RandomTabController(
         generation += 1
         loadJob?.cancel()
         loadJob = null
+        requestInFlight = false
+        currentSeed = null
     }
 
-    fun shuffle() = loadRandom(reset = true)
+    fun shuffle() = loadRandom(reset = true, refresh = true)
 
-    /** The first page needs the catalogue size to pick an offset inside it. */
-    private suspend fun fetchFirstPage(state: AllItemsTabState): Result<RandomSample> = requestPage(state, offset = 0, limit = 1).mapCatching { probe ->
-        val count = probe.totalRecordCount
-        if (count <= 0) {
-            RandomSample(items = emptyList(), totalCount = 0, hasMore = false)
+    private suspend fun executeLoad(
+        currentGeneration: Long,
+        reset: Boolean,
+        startOffset: Int,
+        requestedSeed: String,
+        requestRefresh: Boolean
+    ) {
+        markLoading(reset)
+        val snapshot = uiState.value.randomState
+        val baseRaw = if (reset) emptyList() else snapshot.rawItems
+        val outcome = fetchBatch(
+            state = snapshot,
+            baseRaw = baseRaw,
+            startOffset = startOffset,
+            requestedSeed = requestedSeed,
+            requestRefresh = requestRefresh,
+            isReset = reset,
+            currentGeneration = currentGeneration
+        )
+        if (currentGeneration != generation || outcome == null) return
+        applyBatchOutcome(reset, startOffset, outcome)
+    }
+
+    private suspend fun fetchBatch(
+        state: AllItemsTabState,
+        baseRaw: List<TvItem>,
+        startOffset: Int,
+        requestedSeed: String,
+        requestRefresh: Boolean,
+        isReset: Boolean,
+        currentGeneration: Long
+    ): RandomBatchOutcome? {
+        val knownIds = baseRaw.mapTo(mutableSetOf()) { it.id }
+        val accumulatedRaw = baseRaw.toMutableList()
+        var currentVisibleCount = applyAllItemsFilters(
+            baseRaw,
+            state.durationFilter,
+            state.excludedTags,
+            state.unwatchedOnly
+        ).size
+        val targetVisible = if (isReset) RANDOM_PAGE_SIZE else currentVisibleCount + RANDOM_PAGE_SIZE
+        val cursor = BatchCursor(
+            offset = startOffset,
+            seed = requestedSeed,
+            totalCount = if (isReset) 0 else state.totalCount,
+            emptyFetches = if (isReset) 0 else emptySamples
+        )
+        var failure: Throwable? = null
+        while (canFetchMore(currentVisibleCount, targetVisible, cursor)) {
+            val isFirst = cursor.attempts == 0
+            cursor.attempts += 1
+            val pageResult = requestRandomPage(
+                state = state,
+                offset = cursor.offset,
+                limit = RANDOM_PAGE_SIZE,
+                seed = cursor.seed,
+                refresh = isFirst && requestRefresh
+            )
+            if (currentGeneration != generation) return null
+            val page = pageResult.getOrElse { error ->
+                if (error is CancellationException) throw error
+                if (isFirst) failure = error
+                break
+            }
+            val addedVisible = advanceCursor(cursor, page, knownIds, accumulatedRaw, state, isFirst, isReset)
+            currentVisibleCount += addedVisible
+        }
+        val initialError = failure
+        return if (initialError != null) {
+            RandomBatchOutcome.Failed(initialError)
         } else {
-            sampleAt(state, count, offsetWithin(count))
+            RandomBatchOutcome.Loaded(
+                rawItems = accumulatedRaw,
+                totalCount = cursor.totalCount,
+                nextOffset = cursor.offset,
+                hasMore = cursor.hasMore,
+                seed = cursor.seed,
+                emptyFetches = cursor.emptyFetches
+            )
         }
     }
 
-    private suspend fun fetchNextPage(state: AllItemsTabState): Result<RandomSample> {
-        if (state.totalCount <= 0) return Result.success(RandomSample(emptyList(), 0, false))
-        return runCatching { sampleAt(state, state.totalCount, offsetWithin(state.totalCount)) }
-    }
+    private fun canFetchMore(currentVisible: Int, targetVisible: Int, cursor: BatchCursor): Boolean = currentVisible < targetVisible &&
+        cursor.hasMore &&
+        cursor.attempts < RANDOM_MAX_FETCH_ATTEMPTS
 
-    private suspend fun sampleAt(
+    private fun advanceCursor(
+        cursor: BatchCursor,
+        page: TvItemsPage,
+        knownIds: MutableSet<String>,
+        accumulatedRaw: MutableList<TvItem>,
         state: AllItemsTabState,
-        totalCount: Int,
-        offset: Int
-    ): RandomSample {
-        val page = requestPage(state, offset, RANDOM_PAGE_SIZE).getOrThrow()
-        return RandomSample(
-            items = page.items.shuffled(),
-            totalCount = totalCount,
-            hasMore = page.fetchedItemCount > 0
-        )
+        isFirst: Boolean,
+        isReset: Boolean
+    ): Int {
+        if (isFirst && isReset) {
+            cursor.seed = page.seed?.takeIf { it.isNotBlank() } ?: cursor.seed
+        }
+        if (page.totalRecordCount > 0 || (isFirst && isReset)) {
+            cursor.totalCount = page.totalRecordCount
+        }
+        val newUnique = page.items.filter { knownIds.add(it.id) }
+        accumulatedRaw.addAll(newUnique)
+        val addedVisible = applyAllItemsFilters(
+            newUnique,
+            state.durationFilter,
+            state.excludedTags,
+            state.unwatchedOnly
+        ).size
+        cursor.emptyFetches = if (addedVisible == 0) cursor.emptyFetches + 1 else 0
+        val nextOffset = maxOf(cursor.offset + page.fetchedItemCount, page.nextStartIndex)
+        cursor.hasMore = resolveHasMore(page, nextOffset, cursor.offset, cursor.totalCount, cursor.emptyFetches)
+        cursor.offset = nextOffset
+        return addedVisible
     }
 
-    private suspend fun requestPage(
+    private fun resolveHasMore(
+        page: TvItemsPage,
+        nextOffset: Int,
+        previousOffset: Int,
+        totalCount: Int,
+        emptyFetches: Int
+    ): Boolean = when {
+        page.fetchedItemCount <= 0 -> false
+        nextOffset <= previousOffset -> false
+        emptyFetches >= RANDOM_MAX_EMPTY_SAMPLES -> false
+        page.hasMore != null -> page.hasMore
+        totalCount > 0 -> nextOffset < totalCount
+        else -> false
+    }
+
+    private suspend fun requestRandomPage(
         state: AllItemsTabState,
         offset: Int,
-        limit: Int
-    ): Result<TvItemsPage> = libraryRepository.getItems(
+        limit: Int,
+        seed: String,
+        refresh: Boolean
+    ): Result<TvItemsPage> = libraryRepository.getRandomItemsPage(
         startIndex = offset,
         limit = limit,
         filters = filtersOf(state),
-        genreIds = listOfNotNull(state.selectedGenre?.id?.toUuidOrNull()),
-        studioIds = listOfNotNull(state.selectedStudio?.id?.toUuidOrNull()),
-        personIds = listOfNotNull(state.selectedPerformer?.id?.toUuidOrNull()),
         category = state.selectedGenre?.name,
         studio = state.selectedStudio?.name,
         performerId = state.selectedPerformer?.id,
         minDuration = state.durationFilter.minDurationSeconds,
         maxDuration = state.durationFilter.maxDurationSeconds,
-        quality = state.quality.queryValue
+        quality = state.quality.queryValue,
+        seed = seed,
+        refresh = refresh
     )
 
-    private fun offsetWithin(totalCount: Int): Int {
-        val lastOffset = (totalCount - RANDOM_PAGE_SIZE).coerceAtLeast(0)
-        return if (lastOffset == 0) 0 else randomOffset(lastOffset + 1)
+    private fun nextSeed(previousSeed: String?): String {
+        var candidate = seedFactory()
+        if (candidate.isBlank()) candidate = UUID.randomUUID().toString()
+        if (candidate == previousSeed) {
+            val retry = seedFactory()
+            if (retry.isNotBlank()) candidate = retry
+        }
+        return candidate
     }
 
     private fun filtersOf(state: AllItemsTabState): Set<ItemFilter> = buildSet {
@@ -145,61 +270,49 @@ internal class RandomTabController(
         }
     }
 
-    private fun applyResult(
-        current: LibraryUiState,
-        reset: Boolean,
-        result: Result<RandomSample>
-    ): LibraryUiState {
-        val failure = result.exceptionOrNull()
-        if (failure != null) {
-            val message = failure.userFacingMessage(context, R.string.library_error_movies)
-            return current.copy(
-                randomState = current.randomState.copy(
-                    isLoading = false,
-                    isLoadingMore = false,
-                    errorMessage = message
-                )
-            )
-        }
-        return current.copy(randomState = merged(current.randomState, reset, result.getOrThrow()))
-    }
+    private fun applyBatchOutcome(reset: Boolean, startOffset: Int, outcome: RandomBatchOutcome) {
+        when (outcome) {
+            is RandomBatchOutcome.Failed -> {
+                val message = outcome.error.userFacingMessage(context, R.string.library_error_movies)
+                uiState.update { current ->
+                    current.copy(
+                        randomState = current.randomState.copy(
+                            isLoading = false,
+                            isLoadingMore = false,
+                            errorMessage = message
+                        )
+                    )
+                }
+            }
 
-    private fun merged(
-        state: AllItemsTabState,
-        reset: Boolean,
-        sample: RandomSample
-    ): AllItemsTabState {
-        val baseRaw = if (reset) emptyList() else state.rawItems
-        val combinedRaw = baseRaw + sample.items.excluding(baseRaw)
-        val filtered = applyAllItemsFilters(
-            combinedRaw,
-            state.durationFilter,
-            state.excludedTags,
-            state.unwatchedOnly
-        )
-        val addedVisibleCount = if (reset) filtered.size else (filtered.size - state.items.size).coerceAtLeast(0)
-        if (!reset) {
-            emptySamples = if (addedVisibleCount == 0) emptySamples + 1 else 0
+            is RandomBatchOutcome.Loaded -> {
+                currentSeed = outcome.seed
+                emptySamples = outcome.emptyFetches
+                uiState.update { current ->
+                    val state = current.randomState
+                    val filtered = applyAllItemsFilters(
+                        outcome.rawItems,
+                        state.durationFilter,
+                        state.excludedTags,
+                        state.unwatchedOnly
+                    )
+                    val total = if (reset || outcome.totalCount > 0) outcome.totalCount else state.totalCount
+                    current.copy(
+                        randomState = state.copy(
+                            rawItems = outcome.rawItems,
+                            items = filtered,
+                            totalCount = total,
+                            startIndex = startOffset,
+                            nextStartIndex = outcome.nextOffset,
+                            isLoading = false,
+                            isLoadingMore = false,
+                            hasMore = outcome.hasMore,
+                            errorMessage = null
+                        )
+                    )
+                }
+            }
         }
-        val hasMore = if (reset) {
-            sample.hasMore && sample.totalCount > RANDOM_PAGE_SIZE
-        } else {
-            emptySamples < RANDOM_MAX_EMPTY_SAMPLES
-        }
-        return state.copy(
-            rawItems = combinedRaw,
-            items = filtered,
-            totalCount = if (reset) sample.totalCount else state.totalCount,
-            isLoading = false,
-            isLoadingMore = false,
-            hasMore = hasMore,
-            errorMessage = null
-        )
-    }
-
-    private fun List<TvItem>.excluding(known: List<TvItem>): List<TvItem> {
-        val knownIds = known.mapTo(mutableSetOf()) { it.id }
-        return filterNot { it.id in knownIds }
     }
 
     private fun AllItemsTabState.startingOver(): AllItemsTabState = copy(
@@ -210,7 +323,8 @@ internal class RandomTabController(
         errorMessage = null,
         hasMore = true,
         totalCount = 0,
-        startIndex = 0
+        startIndex = 0,
+        nextStartIndex = 0
     )
 
     private fun AllItemsTabState.appending(): AllItemsTabState = copy(isLoadingMore = true, errorMessage = null)
@@ -258,8 +372,24 @@ internal class RandomTabController(
     }
 }
 
-internal data class RandomSample(
-    val items: List<TvItem>,
-    val totalCount: Int,
-    val hasMore: Boolean
+private class BatchCursor(
+    var offset: Int,
+    var seed: String,
+    var totalCount: Int,
+    var emptyFetches: Int,
+    var hasMore: Boolean = true,
+    var attempts: Int = 0
 )
+
+private sealed interface RandomBatchOutcome {
+    data class Loaded(
+        val rawItems: List<TvItem>,
+        val totalCount: Int,
+        val nextOffset: Int,
+        val hasMore: Boolean,
+        val seed: String,
+        val emptyFetches: Int
+    ) : RandomBatchOutcome
+
+    data class Failed(val error: Throwable) : RandomBatchOutcome
+}
