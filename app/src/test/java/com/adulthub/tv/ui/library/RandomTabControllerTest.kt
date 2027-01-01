@@ -250,7 +250,9 @@ class RandomTabControllerTest {
         repository.page = {
             when (++call) {
                 1 -> withContext(NonCancellable) { firstResponse.await() }
+
                 2 -> secondResponse.await()
+
                 else -> Result.success(
                     TvItemsPage(
                         items = (40 until 80).map { movie("s2-$it") },

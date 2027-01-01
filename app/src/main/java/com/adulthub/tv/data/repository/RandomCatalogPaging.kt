@@ -38,8 +38,7 @@ internal fun pageStart(
 ): Int = if (response.offset == 0 && requestedOffset > 0) requestedOffset else response.offset
 
 /** "Played" has no server parameter, so it is the one filter the client still applies. */
-internal fun List<TvItem>.dropPlayed(filters: Set<ItemFilter>): List<TvItem> =
-    if (ItemFilter.IS_PLAYED in filters) filter { it.isPlayed } else this
+internal fun List<TvItem>.dropPlayed(filters: Set<ItemFilter>): List<TvItem> = if (ItemFilter.IS_PLAYED in filters) filter { it.isPlayed } else this
 
 internal fun randomItemsPage(
     ordered: List<TvItem>,
@@ -168,8 +167,7 @@ internal suspend fun fetchRandomFallbackPool(
     return collected.values.take(target).toList()
 }
 
-internal fun fallbackPoolRandom(seed: String?, refresh: Boolean): kotlin.random.Random =
-    if (!seed.isNullOrBlank() && !refresh) kotlin.random.Random(seed.hashCode()) else kotlin.random.Random.Default
+internal fun fallbackPoolRandom(seed: String?, refresh: Boolean): kotlin.random.Random = if (!seed.isNullOrBlank() && !refresh) kotlin.random.Random(seed.hashCode()) else kotlin.random.Random.Default
 
 internal suspend fun collectFallbackPoolPages(
     api: AdultHubApi,
