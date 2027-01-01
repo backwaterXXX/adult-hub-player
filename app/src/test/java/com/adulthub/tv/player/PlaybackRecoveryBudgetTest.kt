@@ -18,7 +18,8 @@ import org.junit.Test
  * buys one ask and nothing more, the ask carries where the viewer actually stopped and the session it
  * belongs to, a swap of the source retires the wait it was made for, a film that dies after a second
  * of picture cannot spend the budget of a whole evening, and a film the viewer left stays left even
- * when the link returns inside the window the recovery was already sitting in.
+ * when the link returns inside the window the recovery was already sitting in. The last case walks all
+ * of those hands at once, in the order an evening actually mixes them.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackRecoveryBudgetTest {
@@ -452,6 +453,80 @@ class PlaybackRecoveryBudgetTest {
             assertEquals(5, events.resolveCalls.size)
             assertEquals(2, events.startedTargets.size)
             assertEquals("https://resolver.example/ask-5.mp4", events.startedTargets.last().second.streamUrl)
+        }
+    }
+
+    /**
+     * The reported evening, walked at once: dying picture, a link that comes and goes, a remote that is
+     * pressed. Each of the three has its own case above; what the reporter saw was all of them together,
+     * and a budget that holds one at a time can still be picked by the hand that knows to mix them.
+     */
+    @Test
+    fun `an hour of the reported cadence ends at six asks and stays there`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val connectivity = FakeConnectivitySource(initialOnline = false)
+            val events = RecordedEvents()
+            val coordinator = newCoordinator(dispatcher, connectivity, events) { _, _ ->
+                "https://resolver.example/again.mp4"
+            }
+            // Where a viewer parked 45 minutes into a film that will not hold it.
+            coordinator.onNewMedia(target(positionMs = 2_700_000L, sid = "sid-hour"))
+
+            // A second of picture, a rebuffer, a death, thirty times over. None of that stretch is
+            // uninterrupted, so none of it is ever paid back as an ask.
+            var now = 0L
+            repeat(30) {
+                coordinator.onPlaybackError(isTransient = true)
+                repeat(2) {
+                    now += 1_000L
+                    coordinator.trackPlayback(now, watching = true)
+                }
+                coordinator.stopTrackingPlayback()
+                advanceTimeBy(10_000L)
+                runCurrent()
+            }
+            assertEquals("the three automatic asks are the whole of the run", 3, events.resolveCalls.size)
+            assertEquals("and each of them did hand the film back", 3, events.startedTargets.size)
+
+            // Four returns of the link, which is four chances at the three credits the gestures spend on.
+            for (flap in 1..4) {
+                assertFalse("the run is spent from here on", coordinator.onPlaybackError(isTransient = true))
+                advanceTimeBy(2_000L)
+                runCurrent()
+                connectivity.goOnline()
+                advanceTimeBy(2_000L)
+                runCurrent()
+                assertEquals("return $flap of the link", minOf(3 + flap, 6), events.resolveCalls.size)
+            }
+
+            repeat(6) {
+                coordinator.onPaused()
+                coordinator.onResumedWhenIdle()
+                runCurrent()
+            }
+            assertEquals("a gesture on a spent budget is a report and not an ask", 6, events.resolveCalls.size)
+
+            // A swapped source, an hour of the same cadence, and nothing that reopened it on its own.
+            coordinator.onQualitySwitchStarted()
+            assertFalse(coordinator.isWaitingForNetwork)
+            assertFalse(coordinator.onPlaybackError(isTransient = true))
+            advanceTimeBy(3_600_000L)
+            runCurrent()
+            assertEquals("the bound held for as long as the viewer watched", 6, events.resolveCalls.size)
+            for (ask in events.resolveCalls) {
+                assertEquals("every ask of the hour carries the seek of the viewer", 2_700_000L, ask.third)
+            }
+
+            // What does reopen the budget is the one thing the symptom never contained: picture that holds.
+            repeat(31) {
+                now += 1_000L
+                coordinator.trackPlayback(now, watching = true)
+            }
+            assertTrue("half a minute of picture buys the run back", coordinator.onPlaybackError(isTransient = true))
+            advanceTimeBy(7_000L)
+            runCurrent()
+            assertEquals(7, events.resolveCalls.size)
         }
     }
 }

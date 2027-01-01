@@ -33,7 +33,8 @@ import org.junit.runner.RunWith
  * film which never holds its picture keeps its budget spent, that the ask of a film the viewer left is
  * cancelled rather than delivered, and that a link which returns hands the playback back with its
  * position and its session, whether it came back before the run spent its attempts or while they were
- * still being made.
+ * still being made, and that the returns of a flapping link together with the presses of play still
+ * cannot outspend the credits those two share.
  *
  * What this lane cannot cover is the player itself: no ExoPlayer, no media item and no seek is started
  * here, since a box in CI has neither a stream to fetch nor an account to fetch it with, and nothing here
@@ -345,6 +346,74 @@ class PlaybackRecoveryInstrumentedTest {
         assertEquals(2_700_000L, recovered.positionMs)
         assertEquals("sid-45min", recovered.headers["X-Playback-Session-Id"])
         assertFalse("a film that was handed back waits for nothing", waitingForNetwork(coordinator))
+    }
+
+    /**
+     * The bound, read from the side of the remote: one flap of the link is one ask, and a play button is not.
+     *
+     * A link that comes and goes is the only way a film is handed back more than three times, and the
+     * only part of the 45 minute report a viewer can describe without a trace. Both of the hands that
+     * reach it - the return of the link and the press of play - draw on the same three credits, so the
+     * pair of them cannot get past a sixth ask however long the evening lasts.
+     */
+    @Test
+    fun aFlappingLinkAndARestlessViewerCannotReachASeventhAsk() {
+        var carriesInternet = false
+        val harness = Harness { _, _ ->
+            if (carriesInternet) "https://resolver.example/flap.mp4" else null
+        }
+        harness.connectivity.goOffline()
+        val coordinator = newCoordinator(harness)
+        coordinator.onNewMedia(targetAt(positionMs = 2_700_000L, sid = "sid-flap"))
+
+        assertTrue(coordinator.onPlaybackError(isTransient = true))
+        awaitUntil("the three automatic asks ran") { harness.askedPositions.size >= 3 }
+        awaitUntil("the spent film waits for its link") { waitingForNetwork(coordinator) }
+        assertEquals(3, harness.askedPositions.size)
+        assertTrue(harness.startedTargets.isEmpty())
+
+        carriesInternet = true
+        harness.connectivity.goOnline()
+        awaitUntil("the return was asked for") { harness.askedPositions.size >= 4 }
+        assertEquals("one flap of the link is one ask", 4, harness.askedPositions.size)
+        awaitUntil("the film came back on it") { harness.startedTargets.isNotEmpty() }
+        assertFalse(waitingForNetwork(coordinator))
+
+        // Three presses of play, on the very link the recovery already asked on. Two of them still have
+        // a credit to spend, the third has nothing left and can only report the failure.
+        for (press in 1..3) {
+            coordinator.onPaused()
+            assertTrue("the box takes the gesture", coordinator.onResumedWhenIdle())
+            awaitUntil("gesture $press settled") { harness.askedPositions.size >= minOf(4 + press, 6) }
+            assertEquals("gesture $press asked once", minOf(4 + press, 6), harness.askedPositions.size)
+        }
+        awaitUntil("the spent gesture reported the failure") { harness.refreshFailures.get() >= 2 }
+        assertStable("a spent budget is a spent budget") { harness.askedPositions.size }
+
+        for (asked in harness.askedPositions) {
+            assertEquals("every ask carries the seek the viewer made", 2_700_000L, asked)
+        }
+        for (started in harness.startedTargets) {
+            assertEquals(2_700_000L, started.positionMs)
+            assertEquals("sid-flap", started.headers["X-Playback-Session-Id"])
+        }
+
+        // A link that drops and returns again is still not a budget, and neither is another hour of it.
+        harness.connectivity.goOffline()
+        harness.connectivity.goOnline()
+        assertFalse(coordinator.onPlaybackError(isTransient = true))
+        assertFalse("nothing is left to wait for", waitingForNetwork(coordinator))
+        assertStable("the flap that followed was worth nothing", quietMs = 1_500L) { harness.askedPositions.size }
+
+        // What does reopen it is the one thing the symptom never contained: picture that holds.
+        var now = 0L
+        repeat(31) {
+            now += 1_000L
+            coordinator.trackPlayback(now, watching = true)
+        }
+        assertTrue("half a minute of picture buys the run back", coordinator.onPlaybackError(isTransient = true))
+        awaitUntil("the bought run asks") { harness.askedPositions.size >= 7 }
+        assertEquals(7, harness.askedPositions.size)
     }
 
     private companion object {
