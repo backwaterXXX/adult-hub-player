@@ -114,8 +114,7 @@ internal class FakeCatalogServer(
     }
 
     /** Without a seed the server hands out one hourly bucket and closes the walk at offset zero. */
-    private fun sampleIsOneShot(request: FakeVideoRequest): Boolean =
-        unseededSample && request.offset == 0 && request.sort == "random" && request.seed.isNullOrBlank()
+    private fun sampleIsOneShot(request: FakeVideoRequest): Boolean = unseededSample && request.offset == 0 && request.sort == "random" && request.seed.isNullOrBlank()
 
     /** The server keeps its own seed only when it was asked to; otherwise the caller's walk stands. */
     private fun effectiveSeed(request: FakeVideoRequest): String = when {
@@ -124,11 +123,9 @@ internal class FakeCatalogServer(
         else -> "hour-bucket"
     }
 
-    private fun seededOrder(eligible: List<String>, seed: String): List<String> =
-        eligible.sortedWith(compareBy({ md5Hex("$it$seed") }, { it }))
+    private fun seededOrder(eligible: List<String>, seed: String): List<String> = eligible.sortedWith(compareBy({ md5Hex("$it$seed") }, { it }))
 
-    private fun md5Hex(value: String): String =
-        MessageDigest.getInstance("MD5").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+    private fun md5Hex(value: String): String = MessageDigest.getInstance("MD5").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
     private fun httpException(code: Int, body: String?): HttpException {
         val response = mockk<Response<*>>()

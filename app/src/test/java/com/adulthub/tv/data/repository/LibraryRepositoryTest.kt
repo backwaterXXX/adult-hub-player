@@ -407,7 +407,7 @@ class LibraryRepositoryTest {
     fun `getRandomItemsPage falls back to a uniform legacy walk on HTTP 404`() = runTest {
         // A server that has no `sort=random` still answers `sort=latest`. The walk must then probe the
         // filtered total and read one cycle from a seed-derived position: starting at offset zero every
-        // time would hand the newest films to every seed and leave the rest of the catalogue unreachible.
+        // time would hand the newest films to every seed and leave the rest of the catalogue unreachable.
         val notFound = mockk<retrofit2.HttpException> {
             every { code() } returns 404
         }

@@ -156,8 +156,9 @@ class RandomTabRemoteTest {
 
         assertEquals(1, shuffles)
         assertEquals(1, surprises)
-        // The order is random by definition, so a sort control must not offer to change it.
+        // The order is random by definition, so neither the sort button nor its direction may show.
         composeRule.onNodeWithText("Sort:", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText(strings.getString(R.string.library_sort_order_desc)).assertDoesNotExist()
         assertEquals(0, sortRequests)
     }
 

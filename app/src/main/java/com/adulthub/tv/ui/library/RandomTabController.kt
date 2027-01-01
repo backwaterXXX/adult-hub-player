@@ -68,7 +68,9 @@ internal class RandomTabController(
             // Re-selecting the tab or a catalog edit must not be a new draw: the same seed keeps the
             // promised order, so the grid returns to the same position instead of reshuffling.
             reset && keepSeed && previousSeed != null -> previousSeed
+
             reset -> nextSeed(previousSeed)
+
             else -> currentSeed ?: nextSeed(null)
         }
         val startOffset = if (reset) 0 else state.nextStartIndex
