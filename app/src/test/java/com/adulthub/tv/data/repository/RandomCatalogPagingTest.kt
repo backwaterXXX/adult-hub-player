@@ -158,6 +158,10 @@ class RandomCatalogPagingTest {
         assertFalse(randomRequestUnsupported(unsupported(400, """{"detail":"unknown category"}""")))
         assertFalse(randomRequestUnsupported(unsupported(422, """{"detail":"limit out of range"}""")))
         assertFalse(randomRequestUnsupported(unsupported(500, """{"detail":"seed crashed"}""")))
+        // A message that only contains the parameter names inside other words still describes another
+        // field: matching substrings would degrade this draw to `sort=latest` and hide the real error.
+        assertFalse(randomRequestUnsupported(unsupported(400, """{"detail":"the collection is unsorted"}""")))
+        assertFalse(randomRequestUnsupported(unsupported(422, """{"detail":"already seeded results"}""")))
         assertFalse(randomRequestUnsupported(unsupported(401)))
         assertFalse(randomRequestUnsupported(java.io.IOException("offline")))
     }
