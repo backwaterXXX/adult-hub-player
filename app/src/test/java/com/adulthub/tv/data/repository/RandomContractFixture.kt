@@ -133,3 +133,19 @@ internal class FakeCatalogServer(
 }
 
 internal fun catalogIds(count: Int, prefix: String = "v"): List<String> = (1..count).map { "$prefix-$it" }
+
+/** Mock of the `sort=latest` contract of a legacy server: a stable list sliced by offset/limit. */
+internal fun stubLegacyLatestWalk(api: AdultHubApi, ids: List<String>) {
+    coEvery {
+        api.getVideos(offset = any(), limit = any(), sort = "latest", direction = "desc")
+    } coAnswers {
+        val offset = firstArg<Int>()
+        val limit = secondArg<Int>()
+        CatalogVideoListResponseDto(
+            items = ids.drop(offset).take(limit).map { CatalogVideoItemDto(id = it, title = it) },
+            totalCount = ids.size,
+            offset = offset,
+            limit = limit
+        )
+    }
+}

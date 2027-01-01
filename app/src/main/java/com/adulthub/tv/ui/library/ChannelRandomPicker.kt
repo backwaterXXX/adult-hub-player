@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,37 +24,8 @@ import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.ui.components.TvPrimaryButton
 import com.adulthub.tv.ui.components.TvSecondaryButton
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-
-/**
- * Ties a draw to the filter set it started with. Leaving that set invalidates the run, so an answer
- * that arrives afterwards is dropped instead of replacing the sample on screen or clearing the
- * spinner of a draw that is still current.
- */
-internal class RandomDrawGuard {
-    private var generation = 0L
-    private var job: Job? = null
-
-    /** Cancels the running draw and starts [start] with the token its answer has to come back with. */
-    fun begin(start: (Long) -> Job): Long {
-        job?.cancel()
-        generation += 1
-        val token = generation
-        job = start(token)
-        return token
-    }
-
-    /** Drops the running draw: whatever it answers belongs to filters nobody chose anymore. */
-    fun invalidate() {
-        job?.cancel()
-        job = null
-        generation += 1
-    }
-
-    fun isCurrent(token: Long): Boolean = token == generation
-}
 
 @Composable
 internal fun ChannelRandomPicker(
@@ -66,10 +38,10 @@ internal fun ChannelRandomPicker(
     val scope = rememberCoroutineScope()
     val guard = remember(channel.id) { RandomDrawGuard() }
     var unwatchedOnly by remember { mutableStateOf(false) }
-    var selected by remember(duration, excludedTags) { mutableStateOf<TvItem?>(null) }
-    var drawing by remember(duration, excludedTags) { mutableStateOf(false) }
-    var message by remember(duration, excludedTags) { mutableStateOf<Int?>(null) }
-    val movie = selected
+    val selected = remember(duration, excludedTags) { mutableStateOf<TvItem?>(null) }
+    val drawing = remember(duration, excludedTags) { mutableStateOf(false) }
+    val message = remember(duration, excludedTags) { mutableStateOf<Int?>(null) }
+    val movie = selected.value
 
     // The state above is rebuilt from the active filters while a request for the previous ones can
     // still be on its way, so leaving a filter set has to retire that request too.
@@ -83,61 +55,80 @@ internal fun ChannelRandomPicker(
         verticalAlignment = Alignment.CenterVertically
     ) {
         TvSecondaryButton(
-            enabled = !drawing,
+            enabled = !drawing.value,
             onClick = {
                 guard.invalidate()
                 unwatchedOnly = !unwatchedOnly
-                selected = null
-                drawing = false
-                message = null
+                selected.value = null
+                drawing.value = false
+                message.value = null
             }
         ) {
             Text(stringResource(if (unwatchedOnly) R.string.shuffle_unwatched else R.string.shuffle_watched_and_unwatched))
         }
         TvSecondaryButton(
-            enabled = !drawing,
+            enabled = !drawing.value,
             onClick = {
-                drawing = true
-                message = null
+                drawing.value = true
+                message.value = null
                 guard.begin { token ->
                     scope.launch {
-                        repository.drawChannelVideo(
-                            channel.id,
-                            duration.minDurationSeconds,
-                            duration.maxDurationSeconds,
-                            unwatchedOnly,
-                            movie?.id,
-                            excludedTags
-                        ).fold(
-                            onSuccess = { match ->
-                                if (guard.isCurrent(token)) {
-                                    if (match != null) {
-                                        selected = match
-                                    } else {
-                                        message = R.string.library_draw_empty
-                                    }
-                                }
-                            },
-                            onFailure = { if (guard.isCurrent(token)) message = R.string.library_draw_failed }
-                        )
-                        if (guard.isCurrent(token)) drawing = false
+                        applyDraw(guard, token, repository, channel, duration, unwatchedOnly, movie, excludedTags, selected, message, drawing)
                     }
                 }
             }
         ) {
-            val label = when {
-                drawing -> R.string.library_draw_loading
-                movie != null -> R.string.library_draw_another
-                else -> R.string.library_draw_video
-            }
-            Text(stringResource(label))
+            Text(stringResource(drawLabel(drawing.value, movie)))
         }
         if (movie != null) {
-            TvPrimaryButton(onClick = { onPlay(movie) }, enabled = !drawing) {
+            TvPrimaryButton(onClick = { onPlay(movie) }, enabled = !drawing.value) {
                 Text(stringResource(R.string.library_action_play))
             }
             Text(movie.title, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        message?.let { Text(stringResource(it)) }
+        message.value?.let { Text(stringResource(it)) }
+    }
+}
+
+/** The button reads as a running draw, then as a re-draw once a film is on screen. */
+private fun drawLabel(drawing: Boolean, movie: TvItem?): Int = when {
+    drawing -> R.string.library_draw_loading
+    movie != null -> R.string.library_draw_another
+    else -> R.string.library_draw_video
+}
+
+/**
+ * Publishes one channel draw, provided the filters it started with are still the ones on screen. An
+ * answer of a superseded run is dropped: it belongs to a duration or a label filter nobody chose.
+ */
+private suspend fun applyDraw(
+    guard: RandomDrawGuard,
+    token: Long,
+    repository: LibraryRepository,
+    channel: TvChannel,
+    duration: DurationFilter,
+    unwatchedOnly: Boolean,
+    previous: TvItem?,
+    excludedTags: Set<String>,
+    selected: MutableState<TvItem?>,
+    message: MutableState<Int?>,
+    drawing: MutableState<Boolean>
+) {
+    val draw = repository.drawChannelVideo(
+        channel.id,
+        duration.minDurationSeconds,
+        duration.maxDurationSeconds,
+        unwatchedOnly,
+        previous?.id,
+        excludedTags
+    )
+    if (guard.isCurrent(token)) {
+        if (draw.isSuccess) {
+            val match = draw.getOrNull()
+            if (match == null) message.value = R.string.library_draw_empty else selected.value = match
+        } else {
+            message.value = R.string.library_draw_failed
+        }
+        drawing.value = false
     }
 }
