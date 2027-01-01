@@ -542,6 +542,28 @@ class LibraryViewModelTest {
             return itemsPages[startIndex] ?: itemsPageResult
         }
 
+        override suspend fun getRandomItemsPage(
+            startIndex: Int,
+            limit: Int,
+            filters: Set<ItemFilter>,
+            category: String?,
+            studio: String?,
+            performerId: String?,
+            minDuration: Int?,
+            maxDuration: Int?,
+            quality: String?,
+            seed: String?,
+            refresh: Boolean
+        ): Result<TvItemsPage> {
+            lastFilters = filters
+            lastMinDuration = minDuration
+            lastMaxDuration = maxDuration
+            lastQuality = quality
+            itemsRequestCount += 1
+            requestedStartIndexes += startIndex
+            return itemsPages[startIndex] ?: itemsPageResult
+        }
+
         override suspend fun getRandomItemFiltered(
             parentId: String?,
             excludeItemId: String?,
