@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
-import retrofit2.HttpException
 
 data class TvLibrary(
     val id: String,
@@ -38,7 +37,11 @@ data class TvItemsPage(
      * [items] would request an already seen range again and hide the rest of the
      * catalogue behind a page that the filter emptied.
      */
-    val fetchedItemCount: Int = items.size
+    val fetchedItemCount: Int = items.size,
+    /** Seeded random ordering the page came from: reuse it for the next offset to avoid repeats. */
+    val seed: String? = null,
+    /** Server's own verdict; null means this path did not ask for a random ordering. */
+    val hasMore: Boolean? = null
 ) {
     /** Offset of the next page: the server position advanced by the fetched records. */
     val nextStartIndex: Int get() = startIndex + fetchedItemCount
@@ -49,8 +52,6 @@ internal fun itemSortBy(sortBy: String): String = when (sortBy.lowercase()) {
     "runtime", "duration" -> "duration"
     else -> "latest"
 }
-
-private const val RANDOM_POOL_SIZE = 50
 
 private data class RandomVideoPool(
     val sampled: List<TvItem>,
@@ -211,7 +212,7 @@ open class LibraryRepository(
                 quality = quality
             )
 
-            fun eligible(items: List<TvItem>) = items.filterByPlayedState(filters).filter { item ->
+            fun eligible(items: List<TvItem>) = applyPlayedStateFilter(items, filters).filter { item ->
                 item.id != excludeItemId && (item.tags + item.genres).none { tag ->
                     excludedTags.any { it.equals(tag, ignoreCase = true) }
                 }
@@ -280,12 +281,6 @@ open class LibraryRepository(
         )
     }
 
-    private fun List<TvItem>.filterByPlayedState(filters: Set<ItemFilter>): List<TvItem> = when {
-        filters.contains(ItemFilter.IS_UNPLAYED) -> filter { !it.isPlayed }
-        filters.contains(ItemFilter.IS_PLAYED) -> filter { it.isPlayed }
-        else -> this
-    }
-
     open suspend fun getDiscoverSections(
         limitPerSection: Int = 12,
         seed: String? = null,
@@ -295,6 +290,45 @@ open class LibraryRepository(
             val api = clientManager.getApiOrNull()
                 ?: return@withContext Result.failure(IllegalStateException("Client API not initialized"))
             Result.success(api.getDiscover(limitPerSection = limitPerSection, seed = seed, refresh = refresh))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun getRandomItemsPage(
+        startIndex: Int = 0,
+        limit: Int = RANDOM_POOL_SIZE,
+        filters: Set<ItemFilter> = emptySet(),
+        category: String? = null,
+        studio: String? = null,
+        performerId: String? = null,
+        minDuration: Int? = null,
+        maxDuration: Int? = null,
+        quality: String? = null,
+        seed: String? = null,
+        refresh: Boolean = false
+    ): Result<TvItemsPage> = withContext(Dispatchers.IO) {
+        try {
+            val api = clientManager.getApi()
+            val baseUrl = clientManager.currentServerUrl ?: ""
+            val query = RandomPageQuery(
+                startIndex = startIndex.coerceAtLeast(0),
+                limit = limit.coerceIn(1, MAX_CATALOG_PAGE_SIZE),
+                filters = filters,
+                category = category,
+                studio = studio,
+                performerId = performerId,
+                minDuration = minDuration,
+                maxDuration = maxDuration,
+                quality = quality,
+                seed = seed?.takeIf { it.isNotBlank() },
+                refresh = refresh
+            )
+            val page = requestSeededOrNull(api, query)?.let { seededRandomPage(it, baseUrl, query) }
+                ?: fetchFallbackRandomPage(api, baseUrl, query)
+            Result.success(page)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -314,64 +348,6 @@ open class LibraryRepository(
         refresh = false
     )
 
-    private fun applyPlayedFilter(items: List<TvItem>, filters: Set<ItemFilter>): List<TvItem> = when {
-        filters.contains(ItemFilter.IS_UNPLAYED) -> items.filter { !it.isPlayed }
-        filters.contains(ItemFilter.IS_PLAYED) -> items.filter { it.isPlayed }
-        else -> items
-    }
-
-    private suspend fun fetchRandomFallbackPool(
-        api: AdultHubApi,
-        baseUrl: String,
-        isFavorite: Boolean?,
-        filters: Set<ItemFilter>,
-        limit: Int
-    ): List<TvItem> {
-        val initial = api.getVideos(offset = 0, limit = 50, sort = "latest", isFavorite = isFavorite)
-        val totalCount = initial.totalCount
-        val pool = if (totalCount <= 50) {
-            initial.items.map { it.toTvItem(baseUrl) }
-        } else {
-            val maxOffset = (totalCount - 50).coerceAtLeast(0)
-            val randomOffset = kotlin.random.Random.nextInt(maxOffset + 1)
-            api.getVideos(offset = randomOffset, limit = 50, sort = "latest", isFavorite = isFavorite)
-                .items.map { it.toTvItem(baseUrl) }
-        }
-        var items = applyPlayedFilter(pool, filters)
-        if (items.isEmpty() && totalCount > 50) {
-            items = applyPlayedFilter(initial.items.map { it.toTvItem(baseUrl) }, filters)
-        }
-        return items.shuffled().take(limit)
-    }
-
-    private suspend fun fetchSeededRandomItems(
-        api: AdultHubApi,
-        baseUrl: String,
-        limit: Int,
-        filters: Set<ItemFilter>,
-        seed: String?,
-        refresh: Boolean
-    ): List<TvItem>? {
-        val isFavorite = if (filters.contains(ItemFilter.IS_FAVORITE)) true else null
-        val unwatchedOnly = if (filters.contains(ItemFilter.IS_UNPLAYED)) true else null
-        val seeded = runCatching {
-            api.getVideos(
-                offset = 0,
-                limit = limit.coerceIn(1, 50),
-                sort = "random",
-                isFavorite = isFavorite,
-                unwatchedOnly = unwatchedOnly,
-                seed = seed,
-                refresh = refresh.takeIf { it }
-            )
-        }.getOrElse { e ->
-            if (e is HttpException && e.code() in setOf(400, 404, 405, 501)) null else throw e
-        }
-        if (seeded == null || seeded.items.isEmpty()) return null
-        val filtered = applyPlayedFilter(seeded.items.map { it.toTvItem(baseUrl) }, filters)
-        return filtered.takeIf { it.isNotEmpty() }?.take(limit)
-    }
-
     open suspend fun getRandomItemsWithSeed(
         parentId: String? = null,
         limit: Int = 20,
@@ -384,7 +360,7 @@ open class LibraryRepository(
             val baseUrl = clientManager.currentServerUrl ?: ""
             val isFavorite = if (filters.contains(ItemFilter.IS_FAVORITE)) true else null
             val seededItems = fetchSeededRandomItems(api, baseUrl, limit, filters, seed, refresh)
-            val result = seededItems ?: fetchRandomFallbackPool(api, baseUrl, isFavorite, filters, limit)
+            val result = seededItems ?: fetchRandomFallbackPool(api, baseUrl, isFavorite, filters, limit, seed, refresh)
             Result.success(result)
         } catch (e: CancellationException) {
             throw e

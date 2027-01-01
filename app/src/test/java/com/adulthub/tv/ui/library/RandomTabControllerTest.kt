@@ -5,21 +5,25 @@ import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.model.DurationFilter
 import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.QualityTier
-import com.adulthub.tv.data.model.SortOrder
 import com.adulthub.tv.data.model.TvCategory
 import com.adulthub.tv.data.model.TvItem
+import com.adulthub.tv.data.model.TvPerson
+import com.adulthub.tv.data.model.TvStudio
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.TvItemsPage
-import io.mockk.every
 import io.mockk.mockk
-import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,211 +34,517 @@ class RandomTabControllerTest {
     private val repository = RecordingLibraryRepository()
     private val context: Application = mockk(relaxed = true)
     private val state = MutableStateFlow(LibraryUiState())
+    private var seedCounter = 0
 
-    private fun controller(offset: Int = 0) = RandomTabController(
-        scope = kotlinx.coroutines.CoroutineScope(dispatcher),
+    private fun controller(
+        seedFactory: () -> String = { "seed-${++seedCounter}" }
+    ) = RandomTabController(
+        scope = CoroutineScope(dispatcher),
         uiState = state,
         libraryRepository = repository,
         context = context,
-        randomOffset = { offset }
+        seedFactory = seedFactory
     )
 
-    private fun movie(id: String, genres: List<String> = emptyList(), played: Boolean = false) = TvItem(
+    private fun movie(
+        id: String,
+        genres: List<String> = emptyList(),
+        tags: List<String> = emptyList(),
+        played: Boolean = false
+    ) = TvItem(
         id = id,
         title = id,
         genres = genres,
+        tags = tags,
         isPlayed = played
     )
 
     @Test
-    fun `a sample probes the catalogue size and then reads one window`() = runTest(dispatcher) {
-        repository.total = 500
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("m-$it") }, 500, offset))
+    fun `initial load requests seeded random page directly without probe`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + req.limit).map { movie("m-$it") },
+                    totalRecordCount = 500,
+                    startIndex = req.startIndex,
+                    seed = req.seed,
+                    hasMore = true
+                )
+            )
         }
 
-        controller(offset = 120).loadRandom(reset = true)
+        controller().loadRandom(reset = true)
         advanceUntilIdle()
 
-        assertEquals(listOf(1, RANDOM_PAGE_SIZE), repository.requestedLimits)
-        assertEquals(listOf(0, 120), repository.requestedOffsets)
+        assertEquals(listOf(0), repository.requestedOffsets)
+        assertEquals(listOf(RANDOM_PAGE_SIZE), repository.requestedLimits)
+        assertEquals(listOf("seed-1"), repository.requestedSeeds)
+        assertEquals(listOf(false), repository.requestedRefresh)
         val randomState = state.value.randomState
         assertEquals(500, randomState.totalCount)
         assertEquals(RANDOM_PAGE_SIZE, randomState.items.size)
+        assertEquals(RANDOM_PAGE_SIZE, randomState.nextStartIndex)
         assertTrue(randomState.hasMore)
     }
 
     @Test
-    fun `the offset never runs past the last full window`() = runTest(dispatcher) {
-        repository.total = 25
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("m-$it") }, 25, offset))
+    fun `pagination keeps server seed stable even if later page returns different seed`() = runTest(dispatcher) {
+        repository.page = { req ->
+            val returnedSeed = when (req.startIndex) {
+                0 -> "server-seed-alpha"
+                else -> "server-seed-drift"
+            }
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + req.limit).map { movie("m-$it") },
+                    totalRecordCount = 120,
+                    startIndex = req.startIndex,
+                    seed = returnedSeed,
+                    hasMore = req.startIndex + req.limit < 120
+                )
+            )
         }
-
-        controller(offset = 999).loadRandom(reset = true)
-        advanceUntilIdle()
-
-        assertEquals(listOf(0, 0), repository.requestedOffsets)
-        assertEquals(25, state.value.randomState.totalCount)
-    }
-
-    @Test
-    fun `loading more drops ids that are already shown`() = runTest(dispatcher) {
-        repository.total = 100
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("m-$it") }, 100, offset))
-        }
-        val controller = controller(offset = 0)
+        val controller = controller()
         controller.loadRandom(reset = true)
         advanceUntilIdle()
-        val firstPage = state.value.randomState.items.map { it.id }.toSet()
-
-        repository.page = { _, limit ->
-            Result.success(TvItemsPage((0 until limit).map { movie("m-$it") }, 100, 0))
-        }
+        controller.loadRandom(reset = false)
+        advanceUntilIdle()
         controller.loadRandom(reset = false)
         advanceUntilIdle()
 
+        assertEquals(listOf(0, 40, 80), repository.requestedOffsets)
+        assertEquals(
+            listOf("seed-1", "server-seed-alpha", "server-seed-alpha"),
+            repository.requestedSeeds
+        )
+        assertEquals(listOf(false, false, false), repository.requestedRefresh)
         val ids = state.value.randomState.items.map { it.id }
-        assertEquals("a random window may overlap the previous sample", ids.distinct(), ids)
-        assertTrue(ids.take(firstPage.size).toSet().containsAll(firstPage))
+        assertEquals(120, ids.size)
+        assertEquals(ids.distinct(), ids)
+        assertFalse(state.value.randomState.hasMore)
     }
 
     @Test
-    fun `shuffle clears the previous sample before refilling`() = runTest(dispatcher) {
-        repository.total = 100
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("m-$it") }, 100, offset))
+    fun `shuffle starts a new session with fresh seed refresh true and clears previous items`() = runTest(dispatcher) {
+        repository.page = { req ->
+            val prefix = if (req.refresh) "fresh" else "old"
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + req.limit).map { movie("$prefix-$it") },
+                    totalRecordCount = 120,
+                    startIndex = req.startIndex,
+                    seed = req.seed,
+                    hasMore = true
+                )
+            )
         }
-        val controller = controller(offset = 0)
+        val controller = controller()
         controller.loadRandom(reset = true)
         advanceUntilIdle()
+        val firstSeed = repository.requestedSeeds.last()
 
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("n-$it") }, 100, offset))
-        }
         controller.shuffle()
         advanceUntilIdle()
 
+        val shuffleSeed = repository.requestedSeeds.last()
+        assertNotEquals(firstSeed, shuffleSeed)
+        assertEquals(0, repository.requestedOffsets.last())
+        assertEquals(true, repository.requestedRefresh.last())
         val ids = state.value.randomState.items.map { it.id }
         assertEquals(RANDOM_PAGE_SIZE, ids.size)
-        assertTrue(ids.all { it.startsWith("n-") })
+        assertTrue(ids.all { it.startsWith("fresh-") })
+        assertEquals(RANDOM_PAGE_SIZE, state.value.randomState.nextStartIndex)
     }
 
     @Test
-    fun `the favorite and duration filters travel to the server`() = runTest(dispatcher) {
-        repository.total = 10
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("m-$it") }, 10, offset))
+    fun `duplicates within and across pages are dropped and topped up to a full batch`() = runTest(dispatcher) {
+        repository.page = { req ->
+            val items = when (req.startIndex) {
+                0 -> (0 until 20).map { movie("m-$it") } + (0 until 20).map { movie("m-$it") }
+                40 -> (10 until 30).map { movie("m-$it") } + (30 until 50).map { movie("m-$it") }
+                else -> (50 until 90).map { movie("m-$it") }
+            }
+            Result.success(
+                TvItemsPage(
+                    items = items,
+                    totalRecordCount = 200,
+                    startIndex = req.startIndex,
+                    fetchedItemCount = 40,
+                    seed = req.seed
+                )
+            )
+        }
+        val controller = controller()
+        controller.loadRandom(reset = true)
+        advanceUntilIdle()
+
+        assertEquals(listOf(0, 40), repository.requestedOffsets)
+        assertEquals(listOf("seed-1", "seed-1"), repository.requestedSeeds)
+        val ids = state.value.randomState.items.map { it.id }
+        assertEquals(50, ids.size)
+        assertEquals(ids.distinct(), ids)
+        assertEquals(80, state.value.randomState.nextStartIndex)
+        assertTrue(state.value.randomState.hasMore)
+    }
+
+    @Test
+    fun `shuffle refill sends refresh only on the first request with the same seed`() = runTest(dispatcher) {
+        repository.page = { req ->
+            val items = if (req.startIndex == 0) {
+                (0 until 15).map { movie("a-$it") }
+            } else {
+                (15 until 45).map { movie("a-$it") }
+            }
+            Result.success(
+                TvItemsPage(
+                    items = items,
+                    totalRecordCount = 100,
+                    startIndex = req.startIndex,
+                    fetchedItemCount = 40,
+                    seed = "srv-shuffle"
+                )
+            )
+        }
+        controller().shuffle()
+        advanceUntilIdle()
+
+        assertEquals(listOf(0, 40), repository.requestedOffsets)
+        assertEquals(listOf(true, false), repository.requestedRefresh)
+        assertEquals(listOf("seed-1", "srv-shuffle"), repository.requestedSeeds)
+        assertEquals(45, state.value.randomState.items.size)
+    }
+
+    @Test
+    fun `excluded tags top up a short initial sample to full page size`() = runTest(dispatcher) {
+        state.value = state.value.copy(
+            randomState = state.value.randomState.copy(excludedTags = setOf("blocked"))
+        )
+        repository.page = { req ->
+            val items = (req.startIndex until req.startIndex + 40).map { idx ->
+                val tags = if (idx % 2 == 0) listOf("blocked") else listOf("ok")
+                movie("m-$idx", tags = tags)
+            }
+            Result.success(
+                TvItemsPage(
+                    items = items,
+                    totalRecordCount = 200,
+                    startIndex = req.startIndex,
+                    seed = req.seed
+                )
+            )
+        }
+        controller().loadRandom(reset = true)
+        advanceUntilIdle()
+
+        assertEquals(listOf(0, 40), repository.requestedOffsets)
+        assertEquals(RANDOM_PAGE_SIZE, state.value.randomState.items.size)
+        assertEquals(80, state.value.randomState.rawItems.size)
+        assertTrue(state.value.randomState.hasMore)
+    }
+
+    @Test
+    fun `out of order reset response cannot overwrite newer shuffle state or seed`() = runTest(dispatcher) {
+        val firstResponse = CompletableDeferred<Result<TvItemsPage>>()
+        val secondResponse = CompletableDeferred<Result<TvItemsPage>>()
+        var call = 0
+        repository.page = {
+            when (++call) {
+                1 -> withContext(NonCancellable) { firstResponse.await() }
+                2 -> secondResponse.await()
+                else -> Result.success(
+                    TvItemsPage(
+                        items = (40 until 80).map { movie("s2-$it") },
+                        totalRecordCount = 120,
+                        startIndex = 40,
+                        seed = "seed-2"
+                    )
+                )
+            }
+        }
+        val controller = controller()
+        controller.loadRandom(reset = true)
+        testDispatcher.scheduler.runCurrent()
+
+        controller.shuffle()
+        testDispatcher.scheduler.runCurrent()
+
+        // Newer shuffle finishes first.
+        secondResponse.complete(
+            Result.success(
+                TvItemsPage(
+                    items = (0 until 40).map { movie("s2-$it") },
+                    totalRecordCount = 120,
+                    startIndex = 0,
+                    seed = "seed-2"
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        // Stale initial request resolves late.
+        firstResponse.complete(
+            Result.success(
+                TvItemsPage(
+                    items = (0 until 40).map { movie("s1-$it") },
+                    totalRecordCount = 120,
+                    startIndex = 0,
+                    seed = "seed-1"
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        assertTrue(state.value.randomState.items.all { it.id.startsWith("s2-") })
+
+        // Subsequent pagination continues with seed-2, not stale seed-1.
+        controller.loadRandom(reset = false)
+        advanceUntilIdle()
+        assertEquals("seed-2", repository.requestedSeeds.last())
+        assertEquals(40, repository.requestedOffsets.last())
+        assertEquals(80, state.value.randomState.items.size)
+    }
+
+    @Test
+    fun `out of order pagination response cannot leak into newer shuffle`() = runTest(dispatcher) {
+        val stalePage2 = CompletableDeferred<Result<TvItemsPage>>()
+        val shufflePage1 = CompletableDeferred<Result<TvItemsPage>>()
+        var call = 0
+        repository.page = { req ->
+            when (++call) {
+                1 -> Result.success(
+                    TvItemsPage(
+                        items = (0 until 40).map { movie("old-$it") },
+                        totalRecordCount = 120,
+                        startIndex = 0,
+                        seed = "old-seed"
+                    )
+                )
+
+                2 -> withContext(NonCancellable) { stalePage2.await() }
+
+                3 -> shufflePage1.await()
+
+                else -> Result.success(
+                    TvItemsPage(
+                        items = (req.startIndex until req.startIndex + 40).map { movie("new-$it") },
+                        totalRecordCount = 120,
+                        startIndex = req.startIndex,
+                        seed = req.seed
+                    )
+                )
+            }
+        }
+        val controller = controller()
+        controller.loadRandom(reset = true)
+        advanceUntilIdle()
+
+        controller.loadRandom(reset = false)
+        testDispatcher.scheduler.runCurrent()
+
+        controller.shuffle()
+        testDispatcher.scheduler.runCurrent()
+
+        shufflePage1.complete(
+            Result.success(
+                TvItemsPage(
+                    items = (0 until 40).map { movie("new-$it") },
+                    totalRecordCount = 120,
+                    startIndex = 0,
+                    seed = "new-seed"
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        stalePage2.complete(
+            Result.success(
+                TvItemsPage(
+                    items = (40 until 80).map { movie("old-$it") },
+                    totalRecordCount = 120,
+                    startIndex = 40,
+                    seed = "old-seed"
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        val ids = state.value.randomState.items.map { it.id }
+        assertEquals(40, ids.size)
+        assertTrue(ids.all { it.startsWith("new-") })
+        assertEquals(40, state.value.randomState.nextStartIndex)
+    }
+
+    @Test
+    fun `double loadRandom false before coroutine runs sends only one request`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + 40).map { movie("m-$it") },
+                    totalRecordCount = 160,
+                    startIndex = req.startIndex,
+                    seed = req.seed
+                )
+            )
+        }
+        val controller = controller()
+        controller.loadRandom(reset = true)
+        advanceUntilIdle()
+
+        controller.loadRandom(reset = false)
+        controller.loadRandom(reset = false)
+        advanceUntilIdle()
+
+        assertEquals(listOf(0, 40), repository.requestedOffsets)
+        assertEquals(80, state.value.randomState.items.size)
+    }
+
+    @Test
+    fun `cancel ignores late response`() = runTest(dispatcher) {
+        val pending = CompletableDeferred<Result<TvItemsPage>>()
+        repository.page = { withContext(NonCancellable) { pending.await() } }
+        val controller = controller()
+        controller.loadRandom(reset = true)
+        testDispatcher.scheduler.runCurrent()
+
+        controller.cancel()
+        pending.complete(
+            Result.success(
+                TvItemsPage(
+                    items = (0 until 10).map { movie("stale-$it") },
+                    totalRecordCount = 10,
+                    startIndex = 0
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        assertTrue(state.value.randomState.items.isEmpty())
+    }
+
+    @Test
+    fun `filters travel to the server and reload from offset zero`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(TvItemsPage((0 until 10).map { movie("m-$it") }, 10, req.startIndex))
         }
         val controller = controller()
         controller.toggleFavoritesOnly()
         advanceUntilIdle()
-        controller.setDurationFilter(DurationFilter.SHORT)
+        controller.setQuality(QualityTier.HIGH)
+        advanceUntilIdle()
+        controller.selectGenre(TvCategory(id = "g-1", name = "Action"))
+        advanceUntilIdle()
+        controller.selectStudio(TvStudio(id = "s-1", name = "StudioA"))
+        advanceUntilIdle()
+        controller.selectPerformer(TvPerson(id = "p-1", name = "PerformerA"))
         advanceUntilIdle()
 
         assertTrue(ItemFilter.IS_FAVORITE in repository.lastFilters)
-        // "Short" is under 15 minutes with no lower bound, and stops one second short of the 900
-        // MEDIUM edge so the two windows tile instead of overlapping.
+        assertEquals("high", repository.lastQuality)
+        assertEquals("Action", repository.lastCategory)
+        assertEquals("StudioA", repository.lastStudio)
+        assertEquals("p-1", repository.lastPerformerId)
+        assertEquals(0, repository.requestedOffsets.last())
+    }
+
+    @Test
+    fun `duration bucket is sent as a server window instead of filtering a sample locally`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(TvItemsPage((0 until 10).map { movie("m-$it") }, 10, req.startIndex))
+        }
+        controller().setDurationFilter(DurationFilter.SHORT)
+        advanceUntilIdle()
+
         assertEquals(null, repository.lastMinDuration)
         assertEquals(15 * 60 - 1, repository.lastMaxDuration)
+        assertEquals(listOf(RANDOM_PAGE_SIZE), repository.requestedLimits)
     }
 
     @Test
-    fun `the quality tier travels to the server and reloads the sample`() = runTest(dispatcher) {
-        repository.total = 10
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("m-$it") }, 10, offset))
+    fun `load more walks the seed until the catalogue is exhausted`() = runTest(dispatcher) {
+        repository.page = { req ->
+            val remaining = (50 - req.startIndex).coerceAtLeast(0)
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + minOf(remaining, RANDOM_PAGE_SIZE))
+                        .map { movie("m-$it") },
+                    totalRecordCount = 50,
+                    startIndex = req.startIndex,
+                    seed = req.seed
+                )
+            )
         }
-        val controller = controller()
-        advanceUntilIdle()
-        assertEquals(null, repository.lastQuality)
-
-        val requestsBefore = repository.requestedOffsets.size
-        controller.setQuality(QualityTier.HIGH)
-        advanceUntilIdle()
-
-        // The resolver decides the tier from the average bitrate: the app sends
-        // "high" and draws a new sample, never filtering the page locally.
-        assertEquals("high", repository.lastQuality)
-        assertEquals(requestsBefore + 2, repository.requestedOffsets.size)
-
-        controller.setQuality(QualityTier.ALL)
-        advanceUntilIdle()
-        assertEquals(null, repository.lastQuality)
-    }
-
-    @Test
-    fun `the selected genre is sent as both id and name`() = runTest(dispatcher) {
-        repository.total = 10
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("m-$it") }, 10, offset))
-        }
-        val genreId = UUID.randomUUID().toString()
-        controller().selectGenre(TvCategory(id = genreId, name = "Action"))
-        advanceUntilIdle()
-
-        assertEquals(listOf(UUID.fromString(genreId)), repository.lastGenreIds)
-        assertEquals("Action", repository.lastCategory)
-    }
-
-    @Test
-    fun `three empty samples stop the load more action`() = runTest(dispatcher) {
-        repository.total = 100
-        repository.page = { _, _ -> Result.success(TvItemsPage(emptyList(), 100, 0)) }
         val controller = controller()
         controller.loadRandom(reset = true)
         advanceUntilIdle()
+        assertEquals(RANDOM_PAGE_SIZE, state.value.randomState.items.size)
+        assertTrue(state.value.randomState.hasMore)
 
-        repeat(RANDOM_MAX_EMPTY_SAMPLES) {
-            controller.loadRandom(reset = false)
-            advanceUntilIdle()
-        }
+        controller.loadRandom(reset = false)
+        advanceUntilIdle()
 
+        assertEquals(listOf(0, RANDOM_PAGE_SIZE), repository.requestedOffsets)
+        assertEquals(50, state.value.randomState.items.size)
+        assertEquals(50, state.value.randomState.nextStartIndex)
+        assertFalse(state.value.randomState.hasMore)
+    }
+
+    @Test
+    fun `empty server response stops load more immediately`() = runTest(dispatcher) {
+        repository.page = { req -> Result.success(TvItemsPage(emptyList(), 0, req.startIndex)) }
+        controller().loadRandom(reset = true)
+        advanceUntilIdle()
+
+        assertEquals(1, repository.requestedOffsets.size)
         assertFalse(state.value.randomState.hasMore)
     }
 
     @Test
     fun `small catalogue under page size does not offer load more`() = runTest(dispatcher) {
-        repository.total = 25
-        repository.page = { offset, limit ->
-            Result.success(TvItemsPage((offset until offset + limit).map { movie("m-$it") }, 25, offset))
+        repository.page = { req ->
+            Result.success(TvItemsPage((0 until 25).map { movie("m-$it") }, 25, req.startIndex))
         }
 
-        controller(offset = 0).loadRandom(reset = true)
+        controller().loadRandom(reset = true)
         advanceUntilIdle()
 
+        assertEquals(25, state.value.randomState.items.size)
         assertFalse(state.value.randomState.hasMore)
     }
 
     @Test
-    fun `three duplicate samples in a row stop load more`() = runTest(dispatcher) {
-        repository.total = 100
-        repository.page = { _, _ ->
-            Result.success(TvItemsPage((0 until RANDOM_PAGE_SIZE).map { movie("m-$it") }, 100, 0))
+    fun `repeated duplicate samples stop load more after max empty samples`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(
+                TvItemsPage(
+                    items = (0 until RANDOM_PAGE_SIZE).map { movie("m-$it") },
+                    totalRecordCount = 500,
+                    startIndex = req.startIndex,
+                    fetchedItemCount = RANDOM_PAGE_SIZE,
+                    seed = req.seed
+                )
+            )
         }
         val controller = controller()
         controller.loadRandom(reset = true)
         advanceUntilIdle()
         assertTrue(state.value.randomState.hasMore)
 
-        repeat(RANDOM_MAX_EMPTY_SAMPLES) {
-            controller.loadRandom(reset = false)
-            advanceUntilIdle()
-        }
+        controller.loadRandom(reset = false)
+        advanceUntilIdle()
 
+        assertEquals(1 + RANDOM_MAX_EMPTY_SAMPLES, repository.requestedOffsets.size)
+        assertEquals(RANDOM_PAGE_SIZE, state.value.randomState.items.size)
         assertFalse(state.value.randomState.hasMore)
     }
 
     @Test
     fun `rawItems preserves items filtered out by unwatchedOnly`() = runTest(dispatcher) {
-        repository.total = 10
-        repository.page = { _, _ ->
+        repository.page = { req ->
             Result.success(
                 TvItemsPage(
-                    listOf(movie("m-1", played = true), movie("m-2", played = false)),
-                    10,
-                    0
+                    items = listOf(movie("m-1", played = true), movie("m-2", played = false)),
+                    totalRecordCount = 2,
+                    startIndex = req.startIndex
                 )
             )
         }
@@ -249,14 +559,14 @@ class RandomTabControllerTest {
 
     @Test
     fun `filtered-out initial sample retries automatically up to max empty samples`() = runTest(dispatcher) {
-        repository.total = 100
-        repository.page = { _, _ ->
+        repository.page = { req ->
             Result.success(
                 TvItemsPage(
-                    emptyList(),
-                    100,
-                    0,
-                    fetchedItemCount = 2
+                    items = emptyList(),
+                    totalRecordCount = 100,
+                    startIndex = req.startIndex,
+                    fetchedItemCount = 2,
+                    seed = req.seed
                 )
             )
         }
@@ -267,14 +577,13 @@ class RandomTabControllerTest {
         val randomState = state.value.randomState
         assertTrue(randomState.items.isEmpty())
         assertFalse(randomState.hasMore)
-        // 1 probe + 1 initial sample + RANDOM_MAX_EMPTY_SAMPLES retries = 5 requests
-        assertEquals(2 + RANDOM_MAX_EMPTY_SAMPLES, repository.requestedOffsets.size)
+        assertEquals(RANDOM_MAX_EMPTY_SAMPLES, repository.requestedOffsets.size)
+        assertEquals(List(RANDOM_MAX_EMPTY_SAMPLES) { "seed-1" }, repository.requestedSeeds)
     }
 
     @Test
-    fun `a failure surfaces as an error and keeps the tab usable`() = runTest(dispatcher) {
-        repository.total = 100
-        repository.page = { _, _ -> Result.failure(IllegalStateException("boom")) }
+    fun `failure on first request surfaces error and keeps tab usable`() = runTest(dispatcher) {
+        repository.page = { Result.failure(IllegalStateException("boom")) }
         controller().loadRandom(reset = true)
         advanceUntilIdle()
 
@@ -283,52 +592,103 @@ class RandomTabControllerTest {
         assertTrue(randomState.errorMessage != null)
     }
 
+    @Test
+    fun `failure on refill keeps already fetched items and next offset`() = runTest(dispatcher) {
+        repository.page = { req ->
+            if (req.startIndex == 0) {
+                Result.success(
+                    TvItemsPage(
+                        items = (0 until 20).map { movie("m-$it") },
+                        totalRecordCount = 100,
+                        startIndex = 0,
+                        fetchedItemCount = 40,
+                        seed = req.seed
+                    )
+                )
+            } else {
+                Result.failure(IllegalStateException("transient"))
+            }
+        }
+        controller().loadRandom(reset = true)
+        advanceUntilIdle()
+
+        val randomState = state.value.randomState
+        assertEquals(20, randomState.items.size)
+        assertEquals(40, randomState.nextStartIndex)
+        assertTrue(randomState.hasMore)
+        assertEquals(null, randomState.errorMessage)
+    }
+
+    private data class RecordedRequest(
+        val startIndex: Int,
+        val limit: Int,
+        val filters: Set<ItemFilter>,
+        val category: String?,
+        val studio: String?,
+        val performerId: String?,
+        val minDuration: Int?,
+        val maxDuration: Int?,
+        val quality: String?,
+        val seed: String?,
+        val refresh: Boolean
+    )
+
     private class RecordingLibraryRepository :
         LibraryRepository(
             mockk<AdultHubClientManager>(relaxed = true),
             mockk(relaxed = true)
         ) {
-        var total = 0
-        var page: ((Int, Int) -> Result<TvItemsPage>)? = null
+        var page: (suspend (RecordedRequest) -> Result<TvItemsPage>)? = null
         val requestedOffsets = mutableListOf<Int>()
         val requestedLimits = mutableListOf<Int>()
+        val requestedSeeds = mutableListOf<String?>()
+        val requestedRefresh = mutableListOf<Boolean>()
         var lastFilters: Set<ItemFilter> = emptySet()
+        var lastCategory: String? = null
+        var lastStudio: String? = null
+        var lastPerformerId: String? = null
         var lastMinDuration: Int? = null
         var lastMaxDuration: Int? = null
         var lastQuality: String? = null
-        var lastGenreIds: List<UUID> = emptyList()
-        var lastCategory: String? = null
 
-        override suspend fun getItems(
-            parentId: String?,
+        override suspend fun getRandomItemsPage(
             startIndex: Int,
             limit: Int,
-            sortBy: String,
-            sortOrder: SortOrder,
             filters: Set<ItemFilter>,
-            searchTerm: String?,
-            genreIds: List<UUID>,
-            studioIds: List<UUID>,
-            personIds: List<UUID>,
             category: String?,
-            tag: String?,
             studio: String?,
-            performer: String?,
             performerId: String?,
             minDuration: Int?,
             maxDuration: Int?,
-            quality: String?
+            quality: String?,
+            seed: String?,
+            refresh: Boolean
         ): Result<TvItemsPage> {
+            val req = RecordedRequest(
+                startIndex = startIndex,
+                limit = limit,
+                filters = filters,
+                category = category,
+                studio = studio,
+                performerId = performerId,
+                minDuration = minDuration,
+                maxDuration = maxDuration,
+                quality = quality,
+                seed = seed,
+                refresh = refresh
+            )
             requestedOffsets += startIndex
             requestedLimits += limit
+            requestedSeeds += seed
+            requestedRefresh += refresh
             lastFilters = filters
+            lastCategory = category
+            lastStudio = studio
+            lastPerformerId = performerId
             lastMinDuration = minDuration
             lastMaxDuration = maxDuration
             lastQuality = quality
-            lastGenreIds = genreIds
-            lastCategory = category
-            val provider = page ?: return Result.success(TvItemsPage(emptyList(), total, startIndex))
-            return provider(startIndex, limit)
+            return page?.invoke(req) ?: Result.success(TvItemsPage(emptyList(), 0, startIndex))
         }
     }
 }

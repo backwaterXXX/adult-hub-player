@@ -351,4 +351,225 @@ class LibraryRepositoryTest {
         assertEquals(1, items.size)
         assertEquals("v-unplayed", items[0].id)
     }
+
+    @Test
+    fun `getRandomItemsPage forwards sort random filters seed and refresh`() = runTest {
+        coEvery {
+            mockApi.getVideos(
+                offset = 40,
+                limit = 40,
+                sort = "random",
+                category = "Action",
+                studio = "StudioA",
+                performerId = "perf-1",
+                minDuration = 900,
+                maxDuration = 3659,
+                quality = "high",
+                isFavorite = true,
+                unwatchedOnly = true,
+                seed = "seed-1",
+                refresh = true
+            )
+        } returns CatalogVideoListResponseDto(
+            items = listOf(
+                CatalogVideoItemDto(id = "v-1", title = "One"),
+                CatalogVideoItemDto(id = "v-1", title = "One Duplicate"),
+                CatalogVideoItemDto(id = "v-2", title = "Two")
+            ),
+            totalCount = 120,
+            offset = 40,
+            limit = 40,
+            hasMore = true,
+            seed = "server-seed-2"
+        )
+
+        val page = repository.getRandomItemsPage(
+            startIndex = 40,
+            limit = 40,
+            filters = setOf(ItemFilter.IS_FAVORITE, ItemFilter.IS_UNPLAYED),
+            category = "Action",
+            studio = "StudioA",
+            performerId = "perf-1",
+            minDuration = 900,
+            maxDuration = 3659,
+            quality = "high",
+            seed = "seed-1",
+            refresh = true
+        ).getOrThrow()
+
+        assertEquals(listOf("v-1", "v-2"), page.items.map { it.id })
+        assertEquals(3, page.fetchedItemCount)
+        assertEquals(120, page.totalRecordCount)
+        assertEquals(40, page.startIndex)
+        assertEquals("server-seed-2", page.seed)
+        assertEquals(true, page.hasMore)
+    }
+
+    @Test
+    fun `getRandomItemsPage falls back to seeded latest page on HTTP 404`() = runTest {
+        val notFound = mockk<retrofit2.HttpException> {
+            every { code() } returns 404
+        }
+        coEvery {
+            mockApi.getVideos(
+                offset = 0,
+                limit = 4,
+                sort = "random",
+                seed = "stable-seed"
+            )
+        } throws notFound
+        coEvery {
+            mockApi.getVideos(
+                offset = 0,
+                limit = 4,
+                sort = "latest",
+                direction = "desc"
+            )
+        } returns CatalogVideoListResponseDto(
+            items = (1..4).map { CatalogVideoItemDto(id = "v-$it", title = "Video $it") },
+            totalCount = 10,
+            offset = 0,
+            limit = 4
+        )
+
+        val first = repository.getRandomItemsPage(startIndex = 0, limit = 4, seed = "stable-seed").getOrThrow()
+        val second = repository.getRandomItemsPage(startIndex = 0, limit = 4, seed = "stable-seed").getOrThrow()
+
+        assertEquals(first.items.map { it.id }, second.items.map { it.id })
+        assertEquals("stable-seed", first.seed)
+        assertEquals(true, first.hasMore)
+        assertEquals(4, first.items.size)
+    }
+
+    @Test
+    fun `getRandomItemsPage derives seed and hasMore when the server omits them`() = runTest {
+        coEvery {
+            mockApi.getVideos(
+                offset = 0,
+                limit = 40,
+                sort = "random",
+                seed = "walk-seed"
+            )
+        } returns CatalogVideoListResponseDto(
+            items = (0 until 40).map { CatalogVideoItemDto(id = "v-$it", title = "Video $it") },
+            totalCount = 200
+        )
+
+        val page = repository.getRandomItemsPage(startIndex = 0, limit = 40, seed = "walk-seed").getOrThrow()
+
+        assertEquals(40, page.items.size)
+        assertEquals("walk-seed", page.seed)
+        assertEquals(true, page.hasMore)
+        assertEquals(40, page.nextStartIndex)
+    }
+
+    @Test
+    fun `getRandomItemsWithSeed fills up to limit across pages with stable seed and no duplicates`() = runTest {
+        val unplayed = com.adulthub.tv.data.api.CatalogUserStateDto(isPlayed = false)
+        val played = com.adulthub.tv.data.api.CatalogUserStateDto(isPlayed = true)
+        coEvery {
+            mockApi.getVideos(
+                offset = 0,
+                limit = 4,
+                sort = "random",
+                unwatchedOnly = true,
+                seed = "s-init",
+                refresh = true
+            )
+        } returns CatalogVideoListResponseDto(
+            items = listOf(
+                CatalogVideoItemDto(id = "v-1", title = "1", userState = unplayed),
+                CatalogVideoItemDto(id = "v-1", title = "1-dup", userState = unplayed),
+                CatalogVideoItemDto(id = "v-2", title = "2", userState = played),
+                CatalogVideoItemDto(id = "v-3", title = "3", userState = unplayed)
+            ),
+            totalCount = 10,
+            offset = 0,
+            limit = 4,
+            hasMore = true,
+            seed = "s-server"
+        )
+        coEvery {
+            mockApi.getVideos(
+                offset = 4,
+                limit = 4,
+                sort = "random",
+                unwatchedOnly = true,
+                seed = "s-server",
+                refresh = null
+            )
+        } returns CatalogVideoListResponseDto(
+            items = listOf(
+                CatalogVideoItemDto(id = "v-3", title = "3-dup", userState = unplayed),
+                CatalogVideoItemDto(id = "v-4", title = "4", userState = unplayed),
+                CatalogVideoItemDto(id = "v-5", title = "5", userState = unplayed),
+                CatalogVideoItemDto(id = "v-6", title = "6", userState = unplayed)
+            ),
+            totalCount = 10,
+            offset = 4,
+            limit = 4,
+            hasMore = true,
+            seed = "s-server-ignored"
+        )
+
+        val items = repository.getRandomItemsWithSeed(
+            limit = 4,
+            filters = setOf(ItemFilter.IS_UNPLAYED),
+            seed = "s-init",
+            refresh = true
+        ).getOrThrow()
+
+        assertEquals(listOf("v-1", "v-3", "v-4", "v-5"), items.map { it.id })
+        coVerify(exactly = 1) {
+            mockApi.getVideos(offset = 0, limit = 4, sort = "random", unwatchedOnly = true, seed = "s-init", refresh = true)
+        }
+        coVerify(exactly = 1) {
+            mockApi.getVideos(offset = 4, limit = 4, sort = "random", unwatchedOnly = true, seed = "s-server", refresh = null)
+        }
+    }
+
+    @Test
+    fun `getRandomItemsWithSeed returns empty without fallback when server reports zero total`() = runTest {
+        coEvery {
+            mockApi.getVideos(offset = 0, limit = 10, sort = "random", seed = "s-empty")
+        } returns CatalogVideoListResponseDto(items = emptyList(), totalCount = 0)
+
+        val items = repository.getRandomItemsWithSeed(limit = 10, seed = "s-empty").getOrThrow()
+
+        assertTrue(items.isEmpty())
+        coVerify(exactly = 0) { mockApi.getVideos(offset = any(), limit = any(), sort = "latest") }
+    }
+
+    @Test
+    fun `getRandomItemsWithSeed fallback forwards unwatchedOnly deduplicates and fills to limit`() = runTest {
+        val unsupported = mockk<retrofit2.HttpException> {
+            every { code() } returns 405
+        }
+        val unplayed = com.adulthub.tv.data.api.CatalogUserStateDto(isPlayed = false)
+        coEvery {
+            mockApi.getVideos(offset = 0, limit = 5, sort = "random", unwatchedOnly = true, seed = "fb-seed")
+        } throws unsupported
+        coEvery {
+            mockApi.getVideos(offset = any(), limit = 50, sort = "latest", unwatchedOnly = true)
+        } returns CatalogVideoListResponseDto(
+            items = listOf(
+                CatalogVideoItemDto(id = "u-1", title = "1", userState = unplayed),
+                CatalogVideoItemDto(id = "u-1", title = "1-dup", userState = unplayed),
+                CatalogVideoItemDto(id = "u-2", title = "2", userState = unplayed),
+                CatalogVideoItemDto(id = "u-3", title = "3", userState = unplayed),
+                CatalogVideoItemDto(id = "u-4", title = "4", userState = unplayed),
+                CatalogVideoItemDto(id = "u-5", title = "5", userState = unplayed)
+            ),
+            totalCount = 6
+        )
+
+        val items = repository.getRandomItemsWithSeed(
+            limit = 5,
+            filters = setOf(ItemFilter.IS_UNPLAYED),
+            seed = "fb-seed"
+        ).getOrThrow()
+
+        assertEquals(5, items.size)
+        assertEquals(items.map { it.id }.distinct(), items.map { it.id })
+    }
 }
