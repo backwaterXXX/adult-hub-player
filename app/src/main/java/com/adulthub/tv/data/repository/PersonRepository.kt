@@ -74,28 +74,41 @@ open class PersonRepository(
         }
     }
 
-    open suspend fun getRandomPersonsWithPhotos(limit: Int = 20): Result<List<TvPerson>> = withContext(Dispatchers.IO) {
+    /**
+     * Draws [limit] performers out of the whole photo catalogue. [random] is a parameter so a test
+     * can replay the draw; production calls use the platform default.
+     */
+    open suspend fun getRandomPersonsWithPhotos(
+        limit: Int = 20,
+        random: Random = Random.Default
+    ): Result<List<TvPerson>> = withContext(Dispatchers.IO) {
         try {
             val api = clientManager.getApi()
             val take = limit.coerceAtLeast(1)
-            val fetchLimit = (take * 3).coerceAtMost(100)
-            // A fixed offset always returned the same first page, so the "random" row was the
-            // same people on every launch. A random offset inside a bounded window fixes that
-            // without an extra request; an empty page falls back to the beginning of the list.
-            var items = api.getPerformers(
-                offset = Random.nextInt(0, RANDOM_PERFORMERS_OFFSET_WINDOW),
-                limit = fetchLimit,
-                photoOnly = true
-            ).items
+            val fetchLimit = (take * 3).coerceAtMost(MAX_CATALOG_PAGE_SIZE)
+            // The performers endpoint has no `sort=random`, so the draw picks a uniform start
+            // position out of the filtered total and reads one cycle from there. A random offset in a
+            // fixed window instead made the first rows of the list many times harder to reach than the
+            // middle, and everything behind the window unreachable.
+            val total = api.getPerformers(offset = 0, limit = 1, photoOnly = true).totalCount
+            val anchor = if (total > 1) random.nextInt(total) else 0
+            var items = if (total > 0) {
+                cyclicWindows(total, anchor, fetchLimit).flatMap { window ->
+                    api.getPerformers(offset = window.first, limit = window.count(), photoOnly = true).items
+                }
+            } else {
+                emptyList()
+            }
             if (items.isEmpty()) {
                 items = api.getPerformers(offset = 0, limit = fetchLimit, photoOnly = true).items
             }
             // Artwork is optional: when the catalogue has no servable performer photo the row
             // still lists people instead of collapsing into an empty section.
             val persons = items
+                .distinctBy { it.id }
                 .filter { !it.photoUrl.isNullOrBlank() }
                 .ifEmpty { items }
-                .shuffled()
+                .shuffled(random)
                 .take(take)
                 .map { item ->
                     TvPerson(
@@ -191,6 +204,3 @@ open class PersonRepository(
         }
     }
 }
-
-/** How far into the performer list a random row may start. */
-private const val RANDOM_PERFORMERS_OFFSET_WINDOW = 400

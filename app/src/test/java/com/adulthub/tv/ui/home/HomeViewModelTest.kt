@@ -450,6 +450,6 @@ class HomeViewModelTest {
             nameStartsWith: String?
         ): Result<List<TvPerson>> = personsResult
 
-        override suspend fun getRandomPersonsWithPhotos(limit: Int): Result<List<TvPerson>> = personsResult.map { it.filter { person -> !person.primaryImageTag.isNullOrBlank() }.take(limit) }
+        override suspend fun getRandomPersonsWithPhotos(limit: Int, random: kotlin.random.Random): Result<List<TvPerson>> = personsResult.map { it.filter { person -> !person.primaryImageTag.isNullOrBlank() }.take(limit) }
     }
 }

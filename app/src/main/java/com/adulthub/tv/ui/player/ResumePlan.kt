@@ -6,7 +6,6 @@ import com.adulthub.tv.data.local.TelegramProgressStore
 import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.repository.ChannelRepository
 import com.adulthub.tv.data.repository.LibraryRepository
-import java.util.UUID
 
 internal data class ResumePlan(
     val startPositionMs: Long,
@@ -105,13 +104,14 @@ internal suspend fun resolveNextRandomItem(
     }
     if (byGenre != null) return byGenre
 
-    val performerId = currentItem?.people?.firstOrNull()?.id
-        ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-    if (performerId != null) {
+    // A performer id is sent as it is: the catalogue resolves catalog ids and `name:` refs
+    // alike, so a non-UUID id used to skip the filter and draw from the whole catalogue.
+    val performerId = currentItem?.people?.shuffled()?.firstOrNull()?.id
+    if (!performerId.isNullOrBlank()) {
         val byPerformer = libraryRepository.getRandomItemFiltered(
             parentId = libraryId,
             excludeItemId = currentId,
-            personIds = listOf(performerId)
+            performerId = performerId
         ).getOrNull()
         if (byPerformer != null) return byPerformer
     }

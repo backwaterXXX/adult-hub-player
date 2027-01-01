@@ -514,7 +514,7 @@ class RandomTabControllerTest {
     }
 
     @Test
-    fun `repeated duplicate samples stop load more after max empty samples`() = runTest(dispatcher) {
+    fun `repeated duplicate samples stop the batch but keep the walk open`() = runTest(dispatcher) {
         repository.page = { req ->
             Result.success(
                 TvItemsPage(
@@ -536,7 +536,15 @@ class RandomTabControllerTest {
 
         assertEquals(1 + RANDOM_MAX_EMPTY_SAMPLES, repository.requestedOffsets.size)
         assertEquals(RANDOM_PAGE_SIZE, state.value.randomState.items.size)
-        assertFalse(state.value.randomState.hasMore)
+        // The catalogue still has records behind the offset, so the tab must not give up on it.
+        assertTrue(state.value.randomState.hasMore)
+        // Every duplicate window is still walked past, so the next batch continues behind them.
+        assertEquals((1 + RANDOM_MAX_EMPTY_SAMPLES) * RANDOM_PAGE_SIZE, state.value.randomState.nextStartIndex)
+
+        controller.loadRandom(reset = false)
+        advanceUntilIdle()
+        assertEquals(1 + 2 * RANDOM_MAX_EMPTY_SAMPLES, repository.requestedOffsets.size)
+        assertTrue(repository.requestedOffsets.all { it % RANDOM_PAGE_SIZE == 0 })
     }
 
     @Test
@@ -560,7 +568,7 @@ class RandomTabControllerTest {
     }
 
     @Test
-    fun `filtered-out initial sample retries automatically up to max empty samples`() = runTest(dispatcher) {
+    fun `filtered-out initial sample retries up to max empty samples with one seed`() = runTest(dispatcher) {
         repository.page = { req ->
             Result.success(
                 TvItemsPage(
@@ -578,7 +586,7 @@ class RandomTabControllerTest {
 
         val randomState = state.value.randomState
         assertTrue(randomState.items.isEmpty())
-        assertFalse(randomState.hasMore)
+        assertTrue(randomState.hasMore)
         assertEquals(RANDOM_MAX_EMPTY_SAMPLES, repository.requestedOffsets.size)
         assertEquals(List(RANDOM_MAX_EMPTY_SAMPLES) { "seed-1" }, repository.requestedSeeds)
     }
@@ -595,7 +603,7 @@ class RandomTabControllerTest {
     }
 
     @Test
-    fun `failure on refill keeps already fetched items and next offset`() = runTest(dispatcher) {
+    fun `failure on refill keeps already fetched items and reports the error`() = runTest(dispatcher) {
         repository.page = { req ->
             if (req.startIndex == 0) {
                 Result.success(
@@ -618,7 +626,85 @@ class RandomTabControllerTest {
         assertEquals(20, randomState.items.size)
         assertEquals(40, randomState.nextStartIndex)
         assertTrue(randomState.hasMore)
-        assertEquals(null, randomState.errorMessage)
+        assertFalse(randomState.isLoading)
+        // The short page has to be visible as a problem, not pass for a complete sample.
+        assertTrue(randomState.errorMessage != null)
+
+        repository.page = { req ->
+            Result.success(
+                TvItemsPage(
+                    items = (40 until 80).map { movie("m-$it") },
+                    totalRecordCount = 100,
+                    startIndex = req.startIndex,
+                    fetchedItemCount = 40,
+                    seed = req.seed
+                )
+            )
+        }
+        controller().loadRandom(reset = false)
+        advanceUntilIdle()
+
+        val resumed = state.value.randomState
+        assertEquals(null, resumed.errorMessage)
+        assertEquals(60, resumed.items.size)
+        assertTrue(resumed.hasMore)
+    }
+
+    @Test
+    fun `failure on a later batch keeps previous items instead of blanking the tab`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + RANDOM_PAGE_SIZE).map { movie("m-$it") },
+                    totalRecordCount = 500,
+                    startIndex = req.startIndex,
+                    seed = req.seed
+                )
+            )
+        }
+        val controller = controller()
+        controller.loadRandom(reset = true)
+        advanceUntilIdle()
+
+        repository.page = { Result.failure(IllegalStateException("offline")) }
+        controller.loadRandom(reset = false)
+        advanceUntilIdle()
+
+        val randomState = state.value.randomState
+        assertEquals(RANDOM_PAGE_SIZE, randomState.items.size)
+        assertTrue(randomState.errorMessage != null)
+        assertTrue(randomState.hasMore)
+    }
+
+    @Test
+    fun `reset with keepSeed replays the previous seed while a plain reset draws a new one`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + req.limit).map { movie("m-$it") },
+                    totalRecordCount = 500,
+                    startIndex = req.startIndex,
+                    seed = req.seed
+                )
+            )
+        }
+        val controller = controller()
+        controller.loadRandom(reset = true)
+        advanceUntilIdle()
+        assertEquals(listOf("seed-1"), repository.requestedSeeds)
+        assertEquals(listOf(false), repository.requestedRefresh)
+
+        // Hiding a film edits the catalogue, it is not a conscious refresh, so the promised order
+        // is re-walked from the start with the seed the tab already has.
+        controller.loadRandom(reset = true, keepSeed = true)
+        advanceUntilIdle()
+        assertEquals(listOf("seed-1", "seed-1"), repository.requestedSeeds)
+        assertEquals(listOf(0, 0), repository.requestedOffsets)
+        assertEquals(RANDOM_PAGE_SIZE, state.value.randomState.items.size)
+
+        controller.loadRandom(reset = true)
+        advanceUntilIdle()
+        assertEquals("seed-2", repository.requestedSeeds.last())
     }
 
     private data class RecordedRequest(

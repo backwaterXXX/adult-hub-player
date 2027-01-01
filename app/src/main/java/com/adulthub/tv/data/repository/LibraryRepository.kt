@@ -3,6 +3,7 @@ package com.adulthub.tv.data.repository
 import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.CatalogDiscoverResponseDto
+import com.adulthub.tv.data.api.CatalogVideoItemDto
 import com.adulthub.tv.data.api.WatchProgressUpdateDto
 import com.adulthub.tv.data.api.toTvItem
 import com.adulthub.tv.data.local.AccountKeyProvider
@@ -52,12 +53,6 @@ internal fun itemSortBy(sortBy: String): String = when (sortBy.lowercase()) {
     "runtime", "duration" -> "duration"
     else -> "latest"
 }
-
-private data class RandomVideoPool(
-    val sampled: List<TvItem>,
-    val firstPage: List<TvItem>,
-    val totalCount: Int
-)
 
 open class LibraryRepository(
     private val clientManager: AdultHubClientManager,
@@ -188,9 +183,6 @@ open class LibraryRepository(
         parentId: String? = null,
         excludeItemId: String? = null,
         filters: Set<ItemFilter> = emptySet(),
-        genreIds: List<UUID> = emptyList(),
-        studioIds: List<UUID> = emptyList(),
-        personIds: List<UUID> = emptyList(),
         genres: List<String> = emptyList(),
         studios: List<String> = emptyList(),
         performerId: String? = null,
@@ -200,85 +192,38 @@ open class LibraryRepository(
         excludedTags: Set<String> = emptySet()
     ): Result<TvItem?> = withContext(Dispatchers.IO) {
         try {
-            val pool = fetchRandomVideoPool(
-                api = clientManager.getApi(),
-                baseUrl = clientManager.currentServerUrl ?: "",
+            val query = RandomPageQuery(
+                startIndex = 0,
+                limit = 1,
+                filters = filters,
                 category = genres.firstOrNull(),
                 studio = studios.firstOrNull(),
-                performerId = performerId ?: personIds.firstOrNull()?.toString(),
-                isFavorite = if (filters.contains(ItemFilter.IS_FAVORITE)) true else null,
+                performerId = performerId,
                 minDuration = minDuration,
                 maxDuration = maxDuration,
-                quality = quality
+                quality = quality,
+                // The server drops the film the user is already looking at, so the draw stays
+                // uniform over what is left instead of retrying a rejected first hit.
+                excludeVideoId = excludeItemId?.takeIf { it.isNotBlank() },
+                refresh = true
             )
-
-            fun eligible(items: List<TvItem>) = applyPlayedStateFilter(items, filters).filter { item ->
-                item.id != excludeItemId && (item.tags + item.genres).none { tag ->
-                    excludedTags.any { it.equals(tag, ignoreCase = true) }
+            val item = drawUniformItem(
+                api = clientManager.getApi(),
+                baseUrl = clientManager.currentServerUrl ?: "",
+                query = query,
+                candidates = randomDrawCandidates(excludedTags.isNotEmpty() || ItemFilter.IS_PLAYED in filters),
+                matches = { candidate ->
+                    candidate.id != excludeItemId && (candidate.tags + candidate.genres).none { tag ->
+                        excludedTags.any { it.equals(tag, ignoreCase = true) }
+                    }
                 }
-            }
-
-            val candidates = eligible(pool.sampled).ifEmpty {
-                if (pool.sampled === pool.firstPage) emptyList() else eligible(pool.firstPage)
-            }
-            Result.success(candidates.randomOrNull())
+            )
+            Result.success(item)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
-    }
-
-    /**
-     * Samples the catalogue at a random offset so repeated calls do not return the same title.
-     * The first page is kept as a fallback pool for callers that filter the sample down to nothing.
-     */
-    private suspend fun fetchRandomVideoPool(
-        api: AdultHubApi,
-        baseUrl: String,
-        category: String?,
-        studio: String?,
-        performerId: String? = null,
-        isFavorite: Boolean?,
-        minDuration: Int?,
-        maxDuration: Int?,
-        quality: String?
-    ): RandomVideoPool {
-        val firstPage = api.getVideos(
-            offset = 0,
-            limit = RANDOM_POOL_SIZE,
-            sort = "latest",
-            category = category,
-            studio = studio,
-            performerId = performerId,
-            isFavorite = isFavorite,
-            minDuration = minDuration,
-            maxDuration = maxDuration,
-            quality = quality
-        )
-        val totalCount = firstPage.totalCount
-        if (totalCount <= RANDOM_POOL_SIZE) {
-            val page = firstPage.items.map { it.toTvItem(baseUrl) }
-            return RandomVideoPool(sampled = page, firstPage = page, totalCount = totalCount)
-        }
-        val maxOffset = (totalCount - RANDOM_POOL_SIZE).coerceAtLeast(0)
-        val sampled = api.getVideos(
-            offset = kotlin.random.Random.nextInt(maxOffset + 1),
-            limit = RANDOM_POOL_SIZE,
-            sort = "latest",
-            category = category,
-            studio = studio,
-            performerId = performerId,
-            isFavorite = isFavorite,
-            minDuration = minDuration,
-            maxDuration = maxDuration,
-            quality = quality
-        )
-        return RandomVideoPool(
-            sampled = sampled.items.map { it.toTvItem(baseUrl) },
-            firstPage = firstPage.items.map { it.toTvItem(baseUrl) },
-            totalCount = totalCount
-        )
     }
 
     open suspend fun getDiscoverSections(
@@ -326,7 +271,10 @@ open class LibraryRepository(
                 seed = seed?.takeIf { it.isNotBlank() },
                 refresh = refresh
             )
-            val page = requestSeededOrNull(api, query)?.let { seededRandomPage(it, baseUrl, query) }
+            val seeded = requestSeededOrNull(api, query)?.let { seededRandomPage(it, baseUrl, query) }
+            // A modern server may answer a seeded walk with an empty page while the catalogue is
+            // not empty; that is not an empty draw, so fall through to the uniform legacy walk.
+            val page = seeded?.takeUnless { it.items.isEmpty() && it.totalRecordCount > 0 && query.startIndex == 0 }
                 ?: fetchFallbackRandomPage(api, baseUrl, query)
             Result.success(page)
         } catch (e: CancellationException) {
@@ -358,9 +306,12 @@ open class LibraryRepository(
         try {
             val api = clientManager.getApi()
             val baseUrl = clientManager.currentServerUrl ?: ""
-            val isFavorite = if (filters.contains(ItemFilter.IS_FAVORITE)) true else null
             val seededItems = fetchSeededRandomItems(api, baseUrl, limit, filters, seed, refresh)
-            val result = seededItems ?: fetchRandomFallbackPool(api, baseUrl, isFavorite, filters, limit, seed, refresh)
+            val result = seededItems ?: fetchRandomFallbackPool(
+                api = api,
+                baseUrl = baseUrl,
+                query = RandomPageQuery(startIndex = 0, limit = limit, filters = filters, seed = seed, refresh = refresh)
+            )
             Result.success(result)
         } catch (e: CancellationException) {
             throw e
@@ -426,17 +377,30 @@ open class LibraryRepository(
         excludedTags: Set<String>
     ): Result<TvItem?> = withContext(Dispatchers.IO) {
         try {
-            val response = clientManager.getApi().getVideos(
-                limit = if (excludedTags.isEmpty()) 1 else RANDOM_POOL_SIZE,
-                sort = "random",
-                channelId = channelId,
-                minDuration = minDuration,
-                maxDuration = maxDuration,
-                unwatchedOnly = true.takeIf { unwatchedOnly },
-                excludeVideoId = excludeVideoId
-            )
-            val matching = response.items.firstOrNull { item ->
-                (item.tags + item.categories).none { tag -> excludedTags.any { it.equals(tag, ignoreCase = true) } }
+            val api = clientManager.getApi()
+            val candidates = if (excludedTags.isEmpty()) 1 else RANDOM_POOL_SIZE
+            val maxDraws = if (excludedTags.isEmpty()) 1 else MAX_RANDOM_DRAW_ATTEMPTS
+            var attempt = 0
+            var matching: CatalogVideoItemDto? = null
+            // A dense exclusion list can empty a single sample although the channel has films, so the
+            // draw retries on fresh orderings instead of reporting "nothing to draw".
+            while (matching == null && attempt < maxDraws) {
+                attempt += 1
+                val response = api.getVideos(
+                    limit = candidates,
+                    sort = "random",
+                    channelId = channelId,
+                    minDuration = minDuration,
+                    maxDuration = maxDuration,
+                    unwatchedOnly = true.takeIf { unwatchedOnly },
+                    excludeVideoId = excludeVideoId,
+                    // Without `refresh` the server keeps its hourly bucket, so pressing "draw another"
+                    // again in the same hour would hand back the same film.
+                    refresh = true
+                )
+                matching = response.items.firstOrNull { item ->
+                    (item.tags + item.categories).none { tag -> excludedTags.any { it.equals(tag, ignoreCase = true) } }
+                }
             }
             Result.success(matching?.toTvItem(clientManager.currentServerUrl.orEmpty()))
         } catch (e: CancellationException) {

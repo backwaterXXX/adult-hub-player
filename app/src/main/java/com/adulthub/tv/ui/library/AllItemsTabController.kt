@@ -386,9 +386,6 @@ internal class AllItemsTabController(
             val generation = allItemsGeneration
             val (minDuration, maxDuration) = filters.durationFilter.serverWindow()
             val item = libraryRepository.getRandomItemFiltered(
-                genreIds = listOfNotNull(filters.selectedGenre?.id?.toUuidOrNull()),
-                studioIds = listOfNotNull(filters.selectedStudio?.id?.toUuidOrNull()),
-                personIds = listOfNotNull(filters.selectedPerformer?.id?.toUuidOrNull()),
                 genres = listOfNotNull(filters.selectedGenre?.name),
                 studios = listOfNotNull(filters.selectedStudio?.name),
                 performerId = filters.selectedPerformer?.id,

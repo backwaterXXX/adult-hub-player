@@ -5,17 +5,22 @@ import com.adulthub.tv.data.api.CatalogVideoListResponseDto
 import com.adulthub.tv.data.api.toTvItem
 import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.TvItem
+import java.security.MessageDigest
 import retrofit2.HttpException
 
 // Seeded random paging for the catalogue: one `sort=random` walk per seed, so the next
 // offset continues the order the server already promised instead of redrawing it. A server
-// without `sort=random` answers with the legacy `sort=latest` walk shuffled by the seed,
-// which keeps the same offset contract for the caller.
+// without `sort=random` gets a cyclic walk over `sort=latest` that starts at a seed-derived
+// offset, which keeps every position equally reachable and the same offset contract for the caller.
 
 internal const val RANDOM_POOL_SIZE = 50
 internal const val MAX_CATALOG_PAGE_SIZE = 100
 internal const val MAX_RANDOM_FILL_REQUESTS = 5
-private val UNSUPPORTED_RANDOM_HTTP_CODES = setOf(400, 404, 405, 501)
+internal const val MAX_RANDOM_DRAW_ATTEMPTS = 3
+internal const val MAX_LEGACY_DRAW_ATTEMPTS = 6
+private val UNSUPPORTED_RANDOM_STATUS_CODES = setOf(404, 405, 501)
+private val REJECTED_PARAMETER_STATUS_CODES = setOf(400, 422)
+private val RANDOM_PARAMETER_WORDS = listOf("sort", "seed", "refresh")
 
 internal data class RandomPageQuery(
     val startIndex: Int,
@@ -27,6 +32,7 @@ internal data class RandomPageQuery(
     val minDuration: Int? = null,
     val maxDuration: Int? = null,
     val quality: String? = null,
+    val excludeVideoId: String? = null,
     val seed: String? = null,
     val refresh: Boolean = false
 )
@@ -71,55 +77,146 @@ internal fun applyPlayedStateFilter(items: List<TvItem>, filters: Set<ItemFilter
     else -> items
 }
 
+/**
+ * Only a rejection of the random parameters themselves means `sort=random` is unsupported.
+ * A 400 for some other reason (an unknown category, a malformed filter) must surface as an
+ * error instead of silently degrading the draw to `sort=latest`.
+ */
+internal fun randomRequestUnsupported(error: Throwable): Boolean {
+    if (error !is HttpException) return false
+    val code = error.code()
+    if (code in UNSUPPORTED_RANDOM_STATUS_CODES) return true
+    if (code !in REJECTED_PARAMETER_STATUS_CODES) return false
+    val body = runCatching { error.response()?.errorBody()?.string() }.getOrNull() ?: return false
+    return RANDOM_PARAMETER_WORDS.any { body.contains(it, ignoreCase = true) }
+}
+
 internal suspend fun requestSeededOrNull(
     api: AdultHubApi,
     query: RandomPageQuery
 ): CatalogVideoListResponseDto? = runCatching {
-    api.getVideos(
-        offset = query.startIndex,
-        limit = query.limit,
-        sort = "random",
-        category = query.category,
-        studio = query.studio,
-        performerId = query.performerId,
-        minDuration = query.minDuration,
-        maxDuration = query.maxDuration,
-        quality = query.quality,
-        isFavorite = true.takeIf { ItemFilter.IS_FAVORITE in query.filters },
-        unwatchedOnly = true.takeIf { ItemFilter.IS_UNPLAYED in query.filters },
-        seed = query.seed,
-        refresh = query.refresh.takeIf { it }
-    )
+    seededVideos(api, query)
 }.getOrElse { error ->
-    if (error is HttpException && error.code() in UNSUPPORTED_RANDOM_HTTP_CODES) null else throw error
+    if (randomRequestUnsupported(error)) null else throw error
 }
 
+private suspend fun seededVideos(api: AdultHubApi, query: RandomPageQuery) = api.getVideos(
+    offset = query.startIndex,
+    limit = query.limit,
+    sort = "random",
+    category = query.category,
+    studio = query.studio,
+    performerId = query.performerId,
+    minDuration = query.minDuration,
+    maxDuration = query.maxDuration,
+    quality = query.quality,
+    isFavorite = true.takeIf { ItemFilter.IS_FAVORITE in query.filters },
+    unwatchedOnly = true.takeIf { ItemFilter.IS_UNPLAYED in query.filters },
+    excludeVideoId = query.excludeVideoId,
+    seed = query.seed,
+    refresh = query.refresh.takeIf { it }
+)
+
+private suspend fun latestVideos(
+    api: AdultHubApi,
+    query: RandomPageQuery,
+    offset: Int,
+    limit: Int
+): CatalogVideoListResponseDto = api.getVideos(
+    offset = offset.coerceAtLeast(0),
+    limit = limit.coerceAtLeast(1),
+    sort = "latest",
+    direction = "desc",
+    category = query.category,
+    studio = query.studio,
+    performerId = query.performerId,
+    minDuration = query.minDuration,
+    maxDuration = query.maxDuration,
+    quality = query.quality,
+    isFavorite = true.takeIf { ItemFilter.IS_FAVORITE in query.filters },
+    unwatchedOnly = true.takeIf { ItemFilter.IS_UNPLAYED in query.filters },
+    excludeVideoId = query.excludeVideoId
+)
+
+/** A uniform value over `total` from the whole seed, so a longer seed is not a weaker draw. */
+internal fun digestBound(seed: String?, total: Int): Int {
+    if (seed.isNullOrBlank() || total <= 1) return 0
+    val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
+    val value = ((digest[0].toInt() and 0x7f) shl 24) or
+        ((digest[1].toInt() and 0xff) shl 16) or
+        ((digest[2].toInt() and 0xff) shl 8) or
+        (digest[3].toInt() and 0xff)
+    return value % total
+}
+
+/** Where a seeded legacy walk starts: every catalogue position can, not only the newest ones. */
+internal fun legacyWalkAnchor(seed: String?, total: Int, random: kotlin.random.Random): Int = if (seed.isNullOrBlank()) {
+    if (total <= 1) 0 else random.nextInt(total)
+} else {
+    digestBound(seed, total)
+}
+
+/**
+ * The one-item requests a cyclic `sort=latest` window needs. Offsets are wrapped into the
+ * catalogue, so a walk that starts near the end continues at the beginning instead of stopping.
+ */
+internal fun cyclicWindows(total: Int, start: Int, limit: Int): List<IntRange> {
+    if (total <= 0 || limit <= 0) return emptyList()
+    val first = start.mod(total)
+    val take = limit.coerceAtMost(total)
+    val head = first until (first + take).coerceAtMost(total)
+    val rest = take - head.count()
+    return listOf(head) + if (rest > 0) listOf(0 until rest) else emptyList()
+}
+
+/**
+ * A page of the legacy walk. `startIndex` stays in walk coordinates (0, size, 2*size), the
+ * request offsets are the wrapped positions, and one cycle covers the catalogue without repeats.
+ */
 internal suspend fun fetchFallbackRandomPage(
     api: AdultHubApi,
     baseUrl: String,
-    query: RandomPageQuery
+    query: RandomPageQuery,
+    random: kotlin.random.Random = kotlin.random.Random.Default
 ): TvItemsPage {
-    val response = api.getVideos(
-        offset = query.startIndex,
-        limit = query.limit,
-        sort = "latest",
-        direction = "desc",
-        category = query.category,
-        studio = query.studio,
-        performerId = query.performerId,
-        minDuration = query.minDuration,
-        maxDuration = query.maxDuration,
-        quality = query.quality,
-        isFavorite = true.takeIf { ItemFilter.IS_FAVORITE in query.filters },
-        unwatchedOnly = true.takeIf { ItemFilter.IS_UNPLAYED in query.filters }
-    )
-    val mapped = response.items.map { it.toTvItem(baseUrl) }
-    val ordered = if (query.seed != null) {
-        mapped.dropPlayed(query.filters).shuffled(kotlin.random.Random(query.seed.hashCode() xor query.startIndex))
+    val total = latestVideos(api, query, offset = 0, limit = 1).totalCount
+    val anchor = if (query.startIndex == 0) {
+        legacyWalkAnchor(query.seed, total, fallbackDrawRandom(query, random))
     } else {
-        mapped.dropPlayed(query.filters).shuffled()
-    }.distinctBy { it.id }
-    return randomItemsPage(ordered, response, query.startIndex, query.seed)
+        query.startIndex
+    }
+    val collected = LinkedHashMap<String, TvItem>()
+    var fetched = 0
+    for (window in cyclicWindows(total, anchor, query.limit)) {
+        val response = latestVideos(api, query, offset = window.first, limit = window.count())
+        fetched += response.items.size
+        appendDistinct(response.items.map { it.toTvItem(baseUrl) }.dropPlayed(query.filters), collected)
+    }
+    val ordered = collected.values.toList().shuffled(legacyOrderRandom(query, anchor))
+    return TvItemsPage(
+        items = ordered,
+        totalRecordCount = total,
+        startIndex = query.startIndex,
+        fetchedItemCount = fetched,
+        seed = query.seed,
+        hasMore = query.startIndex + fetched < total
+    )
+}
+
+/**
+ * A seeded walk repeats the anchor it promised; an unseeded draw or a conscious shuffle picks a new
+ * one from [random], which a caller (or a test) can replace to replay the same sequence.
+ */
+private fun fallbackDrawRandom(query: RandomPageQuery, random: kotlin.random.Random): kotlin.random.Random = if (query.seed.isNullOrBlank() || query.refresh) {
+    random
+} else {
+    kotlin.random.Random(digestBound(query.seed, Int.MAX_VALUE - 1) + 1)
+}
+
+private fun legacyOrderRandom(query: RandomPageQuery, anchor: Int): kotlin.random.Random = if (query.seed.isNullOrBlank()) {
+    kotlin.random.Random.Default
+} else {
+    kotlin.random.Random(digestBound(query.seed, Int.MAX_VALUE - 1) xor anchor)
 }
 
 internal fun seededRandomPage(
@@ -138,68 +235,16 @@ internal fun seededRandomPage(
     )
 }
 
+/** A legacy server that rejected `sort=random` still fills the pool from a uniform window. */
 internal suspend fun fetchRandomFallbackPool(
     api: AdultHubApi,
     baseUrl: String,
-    isFavorite: Boolean?,
-    filters: Set<ItemFilter>,
-    limit: Int,
-    seed: String?,
-    refresh: Boolean
+    query: RandomPageQuery,
+    random: kotlin.random.Random = kotlin.random.Random.Default
 ): List<TvItem> {
-    val target = limit.coerceAtLeast(0)
+    val target = query.limit.coerceAtLeast(0)
     if (target == 0) return emptyList()
-    val unwatchedOnly = true.takeIf { ItemFilter.IS_UNPLAYED in filters }
-    val initial = api.getVideos(
-        offset = 0,
-        limit = RANDOM_POOL_SIZE,
-        sort = "latest",
-        isFavorite = isFavorite,
-        unwatchedOnly = unwatchedOnly
-    )
-    val rng = fallbackPoolRandom(seed, refresh)
-    val firstBatch = applyPlayedStateFilter(initial.items.map { it.toTvItem(baseUrl) }, filters).shuffled(rng)
-    val collected = LinkedHashMap<String, TvItem>()
-    if (initial.totalCount > RANDOM_POOL_SIZE) {
-        collectFallbackPoolPages(api, baseUrl, filters, isFavorite, unwatchedOnly, rng, initial.totalCount, target, collected)
-    }
-    appendDistinct(firstBatch, collected)
-    return collected.values.take(target).toList()
-}
-
-internal fun fallbackPoolRandom(seed: String?, refresh: Boolean): kotlin.random.Random = if (!seed.isNullOrBlank() && !refresh) kotlin.random.Random(seed.hashCode()) else kotlin.random.Random.Default
-
-internal suspend fun collectFallbackPoolPages(
-    api: AdultHubApi,
-    baseUrl: String,
-    filters: Set<ItemFilter>,
-    isFavorite: Boolean?,
-    unwatchedOnly: Boolean?,
-    rng: kotlin.random.Random,
-    totalCount: Int,
-    target: Int,
-    collected: LinkedHashMap<String, TvItem>
-) {
-    val lastOffset = (totalCount - RANDOM_POOL_SIZE).coerceAtLeast(0)
-    var offset = rng.nextInt(lastOffset + 1)
-    var attempts = 0
-    var pageHasItems = true
-    while (pageHasItems && offset < totalCount && collected.size < target && attempts < MAX_RANDOM_FILL_REQUESTS) {
-        attempts += 1
-        val page = api.getVideos(
-            offset = offset,
-            limit = RANDOM_POOL_SIZE,
-            sort = "latest",
-            isFavorite = isFavorite,
-            unwatchedOnly = unwatchedOnly
-        )
-        pageHasItems = page.items.isNotEmpty()
-        appendDistinct(
-            applyPlayedStateFilter(page.items.map { it.toTvItem(baseUrl) }, filters).shuffled(rng),
-            collected
-        )
-        offset += page.items.size
-    }
+    return fetchFallbackRandomPage(api, baseUrl, query.copy(limit = target, startIndex = 0), random).items.take(target)
 }
 
 internal fun seededFillQuery(
@@ -285,4 +330,57 @@ private suspend fun walkSeededCatalog(
         }
     }
     return if (legacyPool) null else collected.values.take(target).toList()
+}
+
+/**
+ * One uniform draw out of the whole filtered catalogue. `sort=random` makes the first item of the
+ * answer a uniform pick, so a rejected candidate is retried with a fresh ordering instead of
+ * walking a window of the newest films; a legacy server draws one position at a time.
+ */
+internal suspend fun drawUniformItem(
+    api: AdultHubApi,
+    baseUrl: String,
+    query: RandomPageQuery,
+    candidates: Int,
+    matches: (TvItem) -> Boolean,
+    random: kotlin.random.Random = kotlin.random.Random.Default
+): TvItem? {
+    val narrowed = query.copy(startIndex = 0, limit = candidates.coerceIn(1, MAX_CATALOG_PAGE_SIZE), refresh = true)
+    repeat(MAX_RANDOM_DRAW_ATTEMPTS) {
+        val response = runCatching { seededVideos(api, narrowed) }
+            .getOrElse { error ->
+                if (randomRequestUnsupported(error)) {
+                    return drawLegacyUniformItem(api, baseUrl, narrowed, matches, random)
+                }
+                throw error
+            }
+        val pick = response.items.map { it.toTvItem(baseUrl) }.dropPlayed(query.filters).firstOrNull(matches)
+        if (pick != null) return pick
+        if (response.totalCount <= 0) return null
+    }
+    return null
+}
+
+/** A limit of one is enough unless a filter the server does not know has to narrow the answer. */
+internal fun randomDrawCandidates(needsLocalFilter: Boolean): Int = if (needsLocalFilter) RANDOM_POOL_SIZE else 1
+
+private suspend fun drawLegacyUniformItem(
+    api: AdultHubApi,
+    baseUrl: String,
+    query: RandomPageQuery,
+    matches: (TvItem) -> Boolean,
+    random: kotlin.random.Random
+): TvItem? {
+    val total = latestVideos(api, query, offset = 0, limit = 1).totalCount
+    if (total <= 0) return null
+    val draw = fallbackDrawRandom(query, random)
+    repeat(MAX_LEGACY_DRAW_ATTEMPTS) {
+        val offset = if (total <= 1) 0 else draw.nextInt(total)
+        val item = latestVideos(api, query, offset = offset, limit = 1).items
+            .map { it.toTvItem(baseUrl) }
+            .dropPlayed(query.filters)
+            .firstOrNull(matches)
+        if (item != null) return item
+    }
+    return null
 }

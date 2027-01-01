@@ -39,6 +39,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -234,7 +235,9 @@ class LibraryViewModelTest {
         fakeLibraryRepository.randomResult = Result.success(sampleMovie1)
         viewModel.onSurpriseMeClicked()
         advanceUntilIdle()
-        assertEquals(listOf(UUID.fromString(genreId)), fakeLibraryRepository.randomGenreIds)
+        // The draw has to follow the filter the viewer set. A UUID list reached nothing on the wire,
+        // so the surprise used to answer from the whole catalogue.
+        assertEquals(listOf("Action"), fakeLibraryRepository.randomGenres)
         assertTrue(ItemFilter.IS_FAVORITE in fakeLibraryRepository.randomFilters)
         assertTrue(ItemFilter.IS_UNPLAYED in fakeLibraryRepository.randomFilters)
     }
@@ -482,6 +485,44 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `re-entering the random tab keeps the loaded sample instead of drawing again`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        viewModel.selectTab(LibraryTab.RANDOM)
+        advanceUntilIdle()
+        val requestsAfterOpen = fakeLibraryRepository.randomRequests
+        assertTrue("opening the tab must draw", requestsAfterOpen > 0)
+        assertEquals(listOf(sampleMovie1.id, sampleMovie2.id), viewModel.uiState.value.randomState.items.map { it.id })
+
+        viewModel.selectTab(LibraryTab.ACTORS)
+        advanceUntilIdle()
+        viewModel.selectTab(LibraryTab.RANDOM)
+        advanceUntilIdle()
+
+        // Visiting another tab is not a conscious refresh: the promised walk and its position stay.
+        assertEquals(requestsAfterOpen, fakeLibraryRepository.randomRequests)
+        assertEquals(listOf(sampleMovie1.id, sampleMovie2.id), viewModel.uiState.value.randomState.items.map { it.id })
+    }
+
+    @Test
+    fun `hiding a film re-walks the same seed instead of drawing a new sample`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        viewModel.selectTab(LibraryTab.RANDOM)
+        advanceUntilIdle()
+        val seed = fakeLibraryRepository.randomSeeds.first()
+        assertNotNull(seed)
+        assertEquals("one walk is one seed", listOf(seed), fakeLibraryRepository.randomSeeds.distinct())
+        val requestsBeforeHide = fakeLibraryRepository.randomRequests
+
+        fakeLibraryRepository.setVideoHidden(sampleMovie1.id, hidden = true)
+        advanceUntilIdle()
+
+        assertTrue("the removed slot has to be refilled", fakeLibraryRepository.randomRequests > requestsBeforeHide)
+        assertEquals(seed, fakeLibraryRepository.randomSeeds.last())
+        // The client owns the ordering, so a catalogue edit must not make the server mint another one.
+        assertTrue(fakeLibraryRepository.randomRefreshes.none { it })
+    }
+
+    @Test
     fun `onMovieClicked records lastSelectedItemId on RANDOM tab`() = runTest(testDispatcher) {
         val viewModel = createViewModel()
         viewModel.selectTab(LibraryTab.RANDOM)
@@ -502,7 +543,10 @@ class LibraryViewModelTest {
         var lastMaxDuration: Int? = null
         var lastQuality: String? = null
         var itemsRequestCount = 0
-        var randomGenreIds: List<UUID> = emptyList()
+        var randomRequests = 0
+        val randomSeeds = mutableListOf<String?>()
+        val randomRefreshes = mutableListOf<Boolean>()
+        var randomGenres: List<String> = emptyList()
         var randomFilters: Set<ItemFilter> = emptySet()
         var randomResult: Result<TvItem?> = Result.success(null)
         var randomPerformerId: String? = null
@@ -560,7 +604,10 @@ class LibraryViewModelTest {
             lastMaxDuration = maxDuration
             lastQuality = quality
             itemsRequestCount += 1
+            randomRequests += 1
             requestedStartIndexes += startIndex
+            randomSeeds += seed
+            randomRefreshes += refresh
             return itemsPages[startIndex] ?: itemsPageResult
         }
 
@@ -568,9 +615,6 @@ class LibraryViewModelTest {
             parentId: String?,
             excludeItemId: String?,
             filters: Set<ItemFilter>,
-            genreIds: List<UUID>,
-            studioIds: List<UUID>,
-            personIds: List<UUID>,
             genres: List<String>,
             studios: List<String>,
             performerId: String?,
@@ -579,7 +623,7 @@ class LibraryViewModelTest {
             quality: String?,
             excludedTags: Set<String>
         ): Result<TvItem?> {
-            randomGenreIds = genreIds
+            randomGenres = genres
             randomFilters = filters
             randomPerformerId = performerId
             return randomResult

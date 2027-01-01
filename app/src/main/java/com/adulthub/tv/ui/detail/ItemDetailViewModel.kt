@@ -14,7 +14,6 @@ import com.adulthub.tv.data.model.TvItem
 import com.adulthub.tv.data.model.TvPersonRole
 import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.ui.components.userFacingMessage
-import java.util.UUID
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -245,11 +244,12 @@ class ItemDetailViewModel(
 
                     ShuffleContextMode.SAME_PERFORMER -> {
                         val actor = current?.people?.filter { it.type == "Actor" || it.type == null }?.shuffled()?.firstOrNull()
-                        val actorUuid = actor?.let { runCatching { UUID.fromString(it.id) }.getOrNull() }
-                        val random = if (actorUuid != null) {
+                        // The catalogue takes catalog ids and `name:` refs alike; gating on UUID
+                        // made an id-less performer draw from the whole catalogue instead.
+                        val random = if (actor != null) {
                             libraryRepository.getRandomItemFiltered(
                                 excludeItemId = current.id,
-                                personIds = listOf(actorUuid)
+                                performerId = actor.id
                             ).getOrNull()
                         } else {
                             null

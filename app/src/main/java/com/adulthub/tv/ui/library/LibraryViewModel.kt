@@ -119,7 +119,11 @@ class LibraryViewModel(
         viewModelScope.launch {
             libraryRepository.hiddenVideoChanges.drop(1).collect {
                 loadAllItems(reset = true)
-                if (uiState.value.selectedTab == LibraryTab.RANDOM) shuffleRandom()
+                if (uiState.value.selectedTab == LibraryTab.RANDOM) {
+                    // A hidden film is not a conscious refresh: the same seed re-walks the promised
+                    // order, so only the removed slot changes instead of the whole sample.
+                    randomTab.loadRandom(reset = true, keepSeed = true)
+                }
             }
         }
         accountScope?.let { scope ->
@@ -209,7 +213,7 @@ class LibraryViewModel(
         _uiState.update { it.copy(selectedTab = tab) }
         when (tab) {
             LibraryTab.ALL -> if (_uiState.value.allState.items.isEmpty()) loadAllItems(reset = true)
-            LibraryTab.RANDOM -> randomTab.loadRandom(reset = true)
+            LibraryTab.RANDOM -> if (_uiState.value.randomState.items.isEmpty()) randomTab.loadRandom(reset = true)
             LibraryTab.CATEGORIES -> if (_uiState.value.categoriesState.categories.isEmpty()) loadCategories()
             LibraryTab.ACTORS -> if (_uiState.value.actorsState.allPersons.isEmpty()) loadActors()
             LibraryTab.STUDIOS -> if (_uiState.value.studiosState.studios.isEmpty()) loadStudios()

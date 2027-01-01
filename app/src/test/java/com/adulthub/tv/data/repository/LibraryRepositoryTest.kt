@@ -106,9 +106,7 @@ class LibraryRepositoryTest {
             totalCount = 1
         )
 
-        val result = repository.getRandomItemFiltered(
-            personIds = listOf(java.util.UUID.fromString(performer))
-        )
+        val result = repository.getRandomItemFiltered(performerId = performer)
 
         assertTrue(result.isSuccess)
         assertEquals("video-1", result.getOrThrow()?.id)
@@ -406,7 +404,10 @@ class LibraryRepositoryTest {
     }
 
     @Test
-    fun `getRandomItemsPage falls back to seeded latest page on HTTP 404`() = runTest {
+    fun `getRandomItemsPage falls back to a uniform legacy walk on HTTP 404`() = runTest {
+        // A server that has no `sort=random` still answers `sort=latest`. The walk must then probe the
+        // filtered total and read one cycle from a seed-derived position: starting at offset zero every
+        // time would hand the newest films to every seed and leave the rest of the catalogue unreachible.
         val notFound = mockk<retrofit2.HttpException> {
             every { code() } returns 404
         }
@@ -418,27 +419,57 @@ class LibraryRepositoryTest {
                 seed = "stable-seed"
             )
         } throws notFound
-        coEvery {
-            mockApi.getVideos(
-                offset = 0,
-                limit = 4,
-                sort = "latest",
-                direction = "desc"
-            )
-        } returns CatalogVideoListResponseDto(
-            items = (1..4).map { CatalogVideoItemDto(id = "v-$it", title = "Video $it") },
-            totalCount = 10,
-            offset = 0,
-            limit = 4
-        )
+        legacyLatestWalk((1..10).map { "v-$it" })
 
         val first = repository.getRandomItemsPage(startIndex = 0, limit = 4, seed = "stable-seed").getOrThrow()
         val second = repository.getRandomItemsPage(startIndex = 0, limit = 4, seed = "stable-seed").getOrThrow()
 
+        val anchor = digestBound("stable-seed", 10)
+        val expected = ((anchor until anchor + 4).map { positions -> "v-${(positions % 10) + 1}" }).toSet()
+        assertTrue(anchor > 0)
+        assertEquals(4, first.items.size)
+        assertEquals(expected, first.items.map { it.id }.toSet())
         assertEquals(first.items.map { it.id }, second.items.map { it.id })
         assertEquals("stable-seed", first.seed)
+        assertEquals(10, first.totalRecordCount)
         assertEquals(true, first.hasMore)
-        assertEquals(4, first.items.size)
+        coVerify(atLeast = 1) { mockApi.getVideos(offset = 0, limit = 1, sort = "latest", direction = "desc") }
+    }
+
+    @Test
+    fun `getRandomItemsPage keeps walking the legacy cycle from the requested offset`() = runTest {
+        val notFound = mockk<retrofit2.HttpException> {
+            every { code() } returns 404
+        }
+        coEvery {
+            mockApi.getVideos(offset = any(), limit = any(), sort = "random", seed = "stable-seed")
+        } throws notFound
+        legacyLatestWalk((1..10).map { "v-$it" })
+
+        val page = repository.getRandomItemsPage(startIndex = 8, limit = 4, seed = "stable-seed").getOrThrow()
+
+        // The walk wraps instead of stopping at the end of the list, and still advances by records.
+        assertEquals(setOf("v-9", "v-10", "v-1", "v-2"), page.items.map { it.id }.toSet())
+        assertEquals(4, page.items.size)
+        assertEquals(8, page.startIndex)
+        assertEquals(12, page.nextStartIndex)
+        assertEquals(false, page.hasMore)
+    }
+
+    /** Mock of the `sort=latest` contract of a legacy server: a stable list sliced by offset/limit. */
+    private fun legacyLatestWalk(ids: List<String>) {
+        coEvery {
+            mockApi.getVideos(offset = any(), limit = any(), sort = "latest", direction = "desc")
+        } coAnswers {
+            val offset = firstArg<Int>()
+            val limit = secondArg<Int>()
+            CatalogVideoListResponseDto(
+                items = ids.drop(offset).take(limit).map { CatalogVideoItemDto(id = it, title = it) },
+                totalCount = ids.size,
+                offset = offset,
+                limit = limit
+            )
+        }
     }
 
     @Test
@@ -549,19 +580,21 @@ class LibraryRepositoryTest {
         coEvery {
             mockApi.getVideos(offset = 0, limit = 5, sort = "random", unwatchedOnly = true, seed = "fb-seed")
         } throws unsupported
+        val records = (1..6).map { CatalogVideoItemDto(id = "u-$it", title = "$it", userState = unplayed) }
         coEvery {
-            mockApi.getVideos(offset = any(), limit = 50, sort = "latest", unwatchedOnly = true)
-        } returns CatalogVideoListResponseDto(
-            items = listOf(
-                CatalogVideoItemDto(id = "u-1", title = "1", userState = unplayed),
-                CatalogVideoItemDto(id = "u-1", title = "1-dup", userState = unplayed),
-                CatalogVideoItemDto(id = "u-2", title = "2", userState = unplayed),
-                CatalogVideoItemDto(id = "u-3", title = "3", userState = unplayed),
-                CatalogVideoItemDto(id = "u-4", title = "4", userState = unplayed),
-                CatalogVideoItemDto(id = "u-5", title = "5", userState = unplayed)
-            ),
-            totalCount = 6
-        )
+            mockApi.getVideos(offset = any(), limit = any(), sort = "latest", direction = "desc", unwatchedOnly = true)
+        } coAnswers {
+            val offset = firstArg<Int>()
+            val limit = secondArg<Int>()
+            val window = records.drop(offset).take(limit)
+            // The page repeats its first record, the way a server page overlapping the previous one does.
+            CatalogVideoListResponseDto(
+                items = window + window.take(1),
+                totalCount = records.size,
+                offset = offset,
+                limit = limit
+            )
+        }
 
         val items = repository.getRandomItemsWithSeed(
             limit = 5,
