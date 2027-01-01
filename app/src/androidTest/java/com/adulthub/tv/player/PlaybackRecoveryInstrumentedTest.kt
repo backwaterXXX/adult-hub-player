@@ -60,6 +60,10 @@ class PlaybackRecoveryInstrumentedTest {
             flow.value = PlaybackConnectivitySource.State(online = true, networkEpoch = flow.value.networkEpoch + 1L)
         }
 
+        fun goOffline() {
+            flow.value = flow.value.copy(online = false)
+        }
+
         override fun release() = Unit
     }
 
@@ -131,7 +135,7 @@ class PlaybackRecoveryInstrumentedTest {
         fail(label)
     }
 
-    private fun assertStable(label: String, count: () -> Int, quietMs: Long = 600L) {
+    private fun assertStable(label: String, quietMs: Long = 600L, count: () -> Int) {
         val first = count()
         val deadline = SystemClock.elapsedRealtime() + quietMs
         while (SystemClock.elapsedRealtime() < deadline) {
