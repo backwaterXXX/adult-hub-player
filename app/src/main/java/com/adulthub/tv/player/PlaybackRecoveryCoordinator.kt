@@ -1,0 +1,314 @@
+package com.adulthub.tv.player
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+internal const val DEFAULT_MAX_AUTOMATIC_RETRIES = 3
+internal const val DEFAULT_STABLE_PLAYBACK_MS = 30_000L
+internal const val DEFAULT_MAX_NETWORK_RECOVERIES = 3
+internal const val DEFAULT_NETWORK_SETTLE_DELAY_MS = 1_000L
+
+/**
+ * Coordinates bounded automatic retries and TV post-exhaustion network-return recovery.
+ *
+ * All retry attempts and network-return recoveries preserve the active item's last known
+ * position and headers (including `X-Playback-Session-Id`), resolve a fresh stream URL
+ * when a provider is configured, cancel immediately on film change or pause, and enforce
+ * strict bounds so neither server errors nor flapping links can create a fetch loop.
+ */
+internal class PlaybackRecoveryCoordinator(
+    private val scope: CoroutineScope,
+    private val connectivitySource: PlaybackConnectivitySource = NoPlaybackConnectivity,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val config: Config = Config(),
+    private val retryDelayProvider: (Int) -> Long = ::retryDelayMs,
+    private val resolveStreamUrl: suspend (itemId: String, positionMs: Long) -> String?,
+    private val isPlaybackIntended: () -> Boolean,
+    private val listener: Listener
+) {
+    data class Config(
+        val enableNetworkRecovery: Boolean = false,
+        val maxAutomaticRetries: Int = DEFAULT_MAX_AUTOMATIC_RETRIES,
+        val stablePlaybackMs: Long = DEFAULT_STABLE_PLAYBACK_MS,
+        val maxNetworkRecoveries: Int = DEFAULT_MAX_NETWORK_RECOVERIES,
+        val networkSettleDelayMs: Long = DEFAULT_NETWORK_SETTLE_DELAY_MS
+    )
+
+    data class Target(
+        val itemId: String,
+        val streamUrl: String,
+        val title: String?,
+        val headers: Map<String, String>,
+        val positionMs: Long
+    )
+
+    interface Listener {
+        fun onRetryStatus(attempt: Int, maxAttempts: Int)
+        fun onClearRetryStatus()
+        fun onStartPlayback(target: Target)
+        fun onRefreshFailed(target: Target)
+    }
+
+    private val retryBudget = RetryBudget(config.stablePlaybackMs)
+    private var generation = 0L
+    private var target: Target? = null
+    private var activeJob: Job? = null
+    private var totalRetryCount = 0
+    private var networkRecoveriesUsed = 0
+    private var awaitingNetworkReturn = false
+    private var pausedWithPendingRecovery = false
+    private var armedFailureNetworkEpoch = 0L
+    private var lastAttemptNetworkEpoch = 0L
+    private var lastConsumedRecoveryEpoch = Long.MIN_VALUE
+
+    val retryCount: Int
+        get() = totalRetryCount
+
+    val isWaitingForNetwork: Boolean
+        get() = awaitingNetworkReturn
+
+    fun onNewMedia(newTarget: Target) {
+        generation += 1L
+        activeJob?.cancel()
+        activeJob = null
+        awaitingNetworkReturn = false
+        pausedWithPendingRecovery = false
+        retryBudget.reset()
+        totalRetryCount = 0
+        networkRecoveriesUsed = 0
+        lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+        armedFailureNetworkEpoch = lastAttemptNetworkEpoch
+        lastConsumedRecoveryEpoch = Long.MIN_VALUE
+        target = newTarget.copy(positionMs = newTarget.positionMs.coerceAtLeast(0L))
+    }
+
+    fun updatePosition(positionMs: Long) {
+        if (positionMs >= 0L) {
+            target = target?.copy(positionMs = positionMs)
+        }
+    }
+
+    fun onStreamReady() {
+        activeJob?.cancel()
+        activeJob = null
+        awaitingNetworkReturn = false
+        pausedWithPendingRecovery = false
+        lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+        listener.onClearRetryStatus()
+    }
+
+    fun trackPlayback(nowMs: Long, watching: Boolean) {
+        val hadFailures = retryBudget.attemptCount > 0 || networkRecoveriesUsed > 0
+        retryBudget.track(nowMs, watching)
+        if (hadFailures && retryBudget.attemptCount == 0 && watching) {
+            networkRecoveriesUsed = 0
+        }
+    }
+
+    fun stopTrackingPlayback() {
+        retryBudget.stopTracking()
+    }
+
+    fun onQualitySwitchStarted() {
+        generation += 1L
+        activeJob?.cancel()
+        activeJob = null
+        awaitingNetworkReturn = false
+        pausedWithPendingRecovery = false
+        listener.onClearRetryStatus()
+    }
+
+    fun onQualityStreamUpdated(streamUrl: String) {
+        target = target?.copy(streamUrl = streamUrl)
+    }
+
+    fun onPaused() {
+        if (activeJob != null || awaitingNetworkReturn) {
+            pausedWithPendingRecovery = true
+        }
+        activeJob?.cancel()
+        activeJob = null
+        awaitingNetworkReturn = false
+        retryBudget.stopTracking()
+        listener.onClearRetryStatus()
+    }
+
+    fun onResumedWhenIdle(): Boolean {
+        val activeTarget = target
+        if (!pausedWithPendingRecovery || activeTarget == null) return false
+        pausedWithPendingRecovery = false
+        val expectedGeneration = generation
+        activeJob?.cancel()
+        activeJob = scope.launch(dispatcher) {
+            if (stillActive(expectedGeneration)) {
+                lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+                resumeAfterPause(expectedGeneration, activeTarget)
+            }
+        }
+        return true
+    }
+
+    /**
+     * The one ask a play gesture buys, inside the budget the automatic paths already obey.
+     *
+     * A viewer repeats the gesture and a remote delivers it twice, so a resume that ignored the
+     * budget would be an unbounded way back to the resolver. With nothing left to spend the resume
+     * reports the failure instead of asking again.
+     */
+    private suspend fun resumeAfterPause(expectedGeneration: Long, activeTarget: Target) {
+        if (retryBudget.canRetry(config.maxAutomaticRetries)) {
+            val attempt = retryBudget.registerFailure()
+            totalRetryCount += 1
+            listener.onRetryStatus(attempt, config.maxAutomaticRetries)
+        } else if (networkRecoveriesUsed < config.maxNetworkRecoveries) {
+            networkRecoveriesUsed += 1
+        } else {
+            listener.onRefreshFailed(activeTarget)
+            return
+        }
+        refreshAndStart(expectedGeneration, activeTarget, lastAttemptNetworkEpoch)
+    }
+
+    fun onStopOrRelease() {
+        generation += 1L
+        activeJob?.cancel()
+        activeJob = null
+        awaitingNetworkReturn = false
+        pausedWithPendingRecovery = false
+        target = null
+        retryBudget.stopTracking()
+        listener.onClearRetryStatus()
+    }
+
+    fun onPlaybackError(isTransient: Boolean): Boolean {
+        val activeTarget = target
+        val canRecover = isTransient && activeTarget != null && isPlaybackIntended()
+        return if (!canRecover) {
+            false
+        } else if (retryBudget.canRetry(config.maxAutomaticRetries)) {
+            val attempt = retryBudget.registerFailure()
+            totalRetryCount += 1
+            lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+            listener.onRetryStatus(attempt, config.maxAutomaticRetries)
+            launchRetryLoop(generation, attempt)
+            true
+        } else {
+            armNetworkRecovery(generation, lastAttemptNetworkEpoch)
+            false
+        }
+    }
+
+    private fun launchRetryLoop(expectedGeneration: Long, initialAttempt: Int) {
+        activeJob?.cancel()
+        activeJob = scope.launch(dispatcher) {
+            var attempt = initialAttempt
+            while (isActive) {
+                delay(retryDelayProvider(attempt))
+                val activeTarget = target?.takeIf { stillActive(expectedGeneration) } ?: break
+                lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+                val refreshedUrl = resolveRetryStreamUrl(
+                    provider = resolveStreamUrl,
+                    itemId = activeTarget.itemId,
+                    positionMs = activeTarget.positionMs,
+                    fallbackUrl = activeTarget.streamUrl
+                )
+                if (!stillActive(expectedGeneration)) break
+                if (refreshedUrl != null) {
+                    val updatedTarget = activeTarget.copy(streamUrl = refreshedUrl)
+                    target = updatedTarget
+                    listener.onStartPlayback(updatedTarget)
+                    break
+                }
+                if (!retryBudget.canRetry(config.maxAutomaticRetries)) {
+                    listener.onClearRetryStatus()
+                    listener.onRefreshFailed(activeTarget)
+                    armNetworkRecovery(expectedGeneration, lastAttemptNetworkEpoch, cancelExistingJob = false)
+                    break
+                }
+                attempt = retryBudget.registerFailure()
+                totalRetryCount += 1
+                listener.onRetryStatus(attempt, config.maxAutomaticRetries)
+            }
+        }
+    }
+
+    private fun armNetworkRecovery(
+        expectedGeneration: Long,
+        failureEpoch: Long,
+        cancelExistingJob: Boolean = true
+    ) {
+        if (!canArmNetworkRecovery(expectedGeneration)) return
+        awaitingNetworkReturn = true
+        armedFailureNetworkEpoch = failureEpoch
+        launchNetworkRecovery(expectedGeneration, cancelExistingJob)
+    }
+
+    private fun launchNetworkRecovery(expectedGeneration: Long, cancelExistingJob: Boolean) {
+        if (cancelExistingJob) {
+            activeJob?.cancel()
+        }
+        activeJob = scope.launch(dispatcher) {
+            while (isActive && stillAwaitingNetwork(expectedGeneration)) {
+                connectivitySource.state.first { isEligibleNetworkReturn(it) }
+                if (!stillAwaitingNetwork(expectedGeneration)) break
+                delay(config.networkSettleDelayMs)
+                if (!stillAwaitingNetwork(expectedGeneration)) break
+                val settledState = connectivitySource.state.value
+                if (isEligibleNetworkReturn(settledState)) {
+                    runPostExhaustionRecoveryAttempt(expectedGeneration, settledState.networkEpoch)
+                    break
+                }
+            }
+        }
+    }
+
+    private suspend fun runPostExhaustionRecoveryAttempt(expectedGeneration: Long, settledEpoch: Long) {
+        lastConsumedRecoveryEpoch = settledEpoch
+        awaitingNetworkReturn = false
+        val activeTarget = target ?: return
+        networkRecoveriesUsed += 1
+        lastAttemptNetworkEpoch = settledEpoch
+        refreshAndStart(expectedGeneration, activeTarget, settledEpoch)
+    }
+
+    private suspend fun refreshAndStart(
+        expectedGeneration: Long,
+        activeTarget: Target,
+        attemptEpoch: Long
+    ) {
+        val refreshedUrl = resolveRetryStreamUrl(
+            provider = resolveStreamUrl,
+            itemId = activeTarget.itemId,
+            positionMs = activeTarget.positionMs,
+            fallbackUrl = activeTarget.streamUrl
+        )
+        if (!stillActive(expectedGeneration)) return
+        if (refreshedUrl != null) {
+            val recoveredTarget = activeTarget.copy(streamUrl = refreshedUrl)
+            target = recoveredTarget
+            listener.onStartPlayback(recoveredTarget)
+        } else {
+            listener.onRefreshFailed(activeTarget)
+            armNetworkRecovery(expectedGeneration, attemptEpoch, cancelExistingJob = false)
+        }
+    }
+
+    private fun canArmNetworkRecovery(expectedGeneration: Long): Boolean {
+        val hasBudget = config.enableNetworkRecovery && networkRecoveriesUsed < config.maxNetworkRecoveries
+        return hasBudget && stillActive(expectedGeneration) && target != null
+    }
+
+    private fun stillActive(expectedGeneration: Long): Boolean = expectedGeneration == generation && isPlaybackIntended()
+
+    private fun stillAwaitingNetwork(expectedGeneration: Long): Boolean = expectedGeneration == generation && awaitingNetworkReturn && isPlaybackIntended()
+
+    private fun isEligibleNetworkReturn(state: PlaybackConnectivitySource.State): Boolean = state.online &&
+        state.networkEpoch > armedFailureNetworkEpoch &&
+        state.networkEpoch > lastConsumedRecoveryEpoch
+}

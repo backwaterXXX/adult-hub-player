@@ -88,24 +88,94 @@ class PlayerManager(
     // TvAdaptiveLoadControl, which only ever asks the loader for more material; rebuilding a
     // running player to apply a later answer would restart the film, which costs the viewer more
     // than the reserve it saves.
-    private val bufferWindowSource: TvBufferWindowSource = NoTvBufferAdvice
+    private val bufferWindowSource: TvBufferWindowSource = NoTvBufferAdvice,
+    connectivitySource: PlaybackConnectivitySource? = null,
+    private val enableNetworkRecovery: Boolean = BuildConfig.FLAVOR == "tv"
 ) {
     val exoPlayer: ExoPlayer
 
     // The durations this player was built with, and the origin they came from.
     val bufferWindow: TvBufferWindow
+    private val ownsConnectivitySource = connectivitySource == null && enableNetworkRecovery
+    private val activeConnectivitySource: PlaybackConnectivitySource = when {
+        connectivitySource != null -> connectivitySource
+        enableNetworkRecovery -> AndroidPlaybackConnectivitySource(context)
+        else -> NoPlaybackConnectivity
+    }
     private var mediaSession: MediaSession? = null
     private var positionPollJob: Job? = null
-    private var retryJob: Job? = null
     private var pendingSeekCompletionJob: Job? = null
-    private var playbackGeneration = 0L
-    private val retryBudget = RetryBudget(STABLE_PLAYBACK_MS)
-    private var totalRetryCount = 0
+    private var lastKnownPositionMs = 0L
     private var playbackRequest: PlaybackRequest? = null
     private var pendingQualitySwitch: PendingQualitySwitch? = null
     private var qualitySwitchTimeoutJob: Job? = null
     private var released = false
     private val metrics = PlaybackMetricsTracker()
+    private val recoveryCoordinator = PlaybackRecoveryCoordinator(
+        scope = coroutineScope,
+        connectivitySource = activeConnectivitySource,
+        config = PlaybackRecoveryCoordinator.Config(
+            enableNetworkRecovery = enableNetworkRecovery,
+            maxAutomaticRetries = MAX_AUTOMATIC_RETRIES,
+            stablePlaybackMs = STABLE_PLAYBACK_MS
+        ),
+        // Without a request there is no address to fall back to, and an empty one must never
+        // reach the player: the coordinator reads that as a failed refresh and keeps the budget.
+        resolveStreamUrl = { itemId, positionMs ->
+            playbackRequest?.let { request ->
+                resolveRetryStreamUrl(
+                    provider = streamUrlProvider,
+                    itemId = itemId,
+                    positionMs = positionMs,
+                    fallbackUrl = request.streamUrl
+                )
+            }
+        },
+        isPlaybackIntended = { !released && exoPlayer.playWhenReady },
+        listener = object : PlaybackRecoveryCoordinator.Listener {
+            override fun onRetryStatus(attempt: Int, maxAttempts: Int) {
+                _retryStatus.value = context.getString(R.string.player_retry_status, attempt, maxAttempts)
+            }
+
+            override fun onClearRetryStatus() {
+                _retryStatus.value = null
+            }
+
+            override fun onStartPlayback(target: PlaybackRecoveryCoordinator.Target) {
+                if (released) return
+                val resumePlayback = exoPlayer.playWhenReady
+                val currentRequest = playbackRequest
+                playbackRequest = currentRequest?.copy(streamUrl = target.streamUrl)
+                    ?: PlaybackRequest(target.itemId, target.streamUrl, target.title, target.headers)
+                try {
+                    startPlayback(
+                        streamUrl = target.streamUrl,
+                        startPositionMs = target.positionMs,
+                        title = target.title,
+                        headers = target.headers,
+                        resetPlaybackSpeed = false,
+                        resumePlayback = resumePlayback
+                    )
+                } catch (error: IllegalArgumentException) {
+                    _retryStatus.value = null
+                    _errorMessage.value = friendlyPrepareError(error)
+                    Log.w(TAG, "Automatic retry preparation failed (${error.javaClass.simpleName})")
+                } catch (error: IllegalStateException) {
+                    _retryStatus.value = null
+                    _errorMessage.value = friendlyPrepareError(error)
+                    Log.w(TAG, "Automatic retry preparation failed (${error.javaClass.simpleName})")
+                }
+            }
+
+            override fun onRefreshFailed(target: PlaybackRecoveryCoordinator.Target) {
+                _retryStatus.value = null
+                val message = context.getString(R.string.player_error_stream_address_refresh)
+                _errorMessage.value = message
+                onPlaybackError?.invoke(message)
+                Log.w(TAG, "Automatic retry failed because the stream address could not be refreshed")
+            }
+        }
+    )
 
     /** The quality variant the player was told to play, when the server describes it. */
     @Volatile var activeQuality: VideoVariant? = null
@@ -207,9 +277,7 @@ class PlayerManager(
                     // The retry budget is not reset here: a stream that reaches READY for a
                     // moment and fails again would otherwise retry forever. It is reset once
                     // the playback ran long enough to count as stable.
-                    retryJob?.cancel()
-                    retryJob = null
-                    _retryStatus.value = null
+                    recoveryCoordinator.onStreamReady()
                     _errorMessage.value = null
                     metrics.onReadyLogged()
                     // The backend binds advice to the stream it has served bytes on, so reaching ready
@@ -220,8 +288,8 @@ class PlayerManager(
                     // rebuffer does not ask again. The released path sends no request this site sent
                     // before.
                     if (bufferWindowSource.liveReserveAllowed) bufferWindowSource.noteStreamReady(liveBitrateBps())
-                    val currentPos = exoPlayer.currentPosition
-                    _currentPositionMs.value = currentPos
+                    updateKnownPosition(exoPlayer.currentPosition)
+                    val currentPos = lastKnownPositionMs
                     notifyPlayerPosition(currentPos)
                     onPlaybackReady?.invoke(currentPos)
                     pendingQualitySwitch?.let { pending ->
@@ -231,6 +299,7 @@ class PlayerManager(
 
                 Player.STATE_ENDED -> {
                     metrics.finishBufferingMeasurement()
+                    recoveryCoordinator.onStopOrRelease()
                     // An ended stream is a finished switch: without this the switch would hang
                     // until the timeout, which would then replay the previous source.
                     pendingQualitySwitch?.let { pending ->
@@ -251,6 +320,7 @@ class PlayerManager(
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 metrics.onSeekDiscontinuity()
                 _seekRevision.update { it + 1 }
+                updateKnownPosition(newPosition.positionMs)
                 notifyPlayerPosition(newPosition.positionMs)
                 pendingSeekCompletionJob?.cancel()
                 pendingSeekCompletionJob = coroutineScope.launch(Dispatchers.Main) {
@@ -267,9 +337,8 @@ class PlayerManager(
                 startPositionPolling()
             } else {
                 stopPositionPolling()
-                val positionMs = exoPlayer.currentPosition
-                _currentPositionMs.value = positionMs
-                notifyPlayerPosition(positionMs)
+                updateKnownPosition(exoPlayer.currentPosition)
+                notifyPlayerPosition(lastKnownPositionMs)
             }
         }
 
@@ -277,6 +346,9 @@ class PlayerManager(
             // The intent to play, not isPlaying, decides whether a stall can be seen:
             // isPlaying also goes false while buffering, which must stay a stall.
             metrics.onViewerWantsPlayback(playWhenReady)
+            if (!playWhenReady) {
+                recoveryCoordinator.onPaused()
+            }
         }
 
         override fun onRenderedFirstFrame() {
@@ -286,6 +358,7 @@ class PlayerManager(
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "ExoPlayer error: ${error.errorCodeName} (${error.errorCode})")
             metrics.onError(error)
+            updateKnownPosition(exoPlayer.currentPosition)
             val qualitySwitch = pendingQualitySwitch
             if (qualitySwitch != null && qualitySwitch.phase == QualitySwitchPhase.CANDIDATE) {
                 // Preparation failures arrive asynchronously through this listener. Keep
@@ -297,7 +370,7 @@ class PlayerManager(
                 // let the ordinary playback error path display the failure.
                 finishQualitySwitch(false)
             }
-            if (scheduleAutomaticRetry(error)) return
+            if (recoveryCoordinator.onPlaybackError(isTransient(error))) return
             _retryStatus.value = null
             val diagnosticMessage = formatPlaybackErrorMessage(context, error)
             _errorMessage.value = diagnosticMessage
@@ -442,24 +515,32 @@ class PlayerManager(
         itemId: String = ""
     ) {
         finishQualitySwitch(false)
-        playbackGeneration += 1
-        retryJob?.cancel()
-        retryJob = null
         pendingSeekCompletionJob?.cancel()
         pendingSeekCompletionJob = null
-        retryBudget.reset()
-        totalRetryCount = 0
         _retryStatus.value = null
         activeQuality = null
-        val request = PlaybackRequest(itemId, streamUrl, title, headers.toMap())
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        val copiedHeaders = headers.toMap()
+        val request = PlaybackRequest(itemId, streamUrl, title, copiedHeaders)
         playbackRequest = request
+        lastKnownPositionMs = safeStartMs
+        _currentPositionMs.value = safeStartMs
+        recoveryCoordinator.onNewMedia(
+            PlaybackRecoveryCoordinator.Target(
+                itemId = itemId,
+                streamUrl = streamUrl,
+                title = title,
+                headers = copiedHeaders,
+                positionMs = safeStartMs
+            )
+        )
         // The film is named before the rate is noted, because noting the rate is what asks the
         // server: an ask sent before this line would go out under the session of the film the viewer
         // has just left, and the answer to it is worth nothing here.
         noteStreamedScope(request)
         noteActiveBitrate()
         try {
-            startPlayback(streamUrl, startPositionMs, title, headers, resetPlaybackSpeed = true, resumePlayback = true)
+            startPlayback(streamUrl, safeStartMs, title, copiedHeaders, resetPlaybackSpeed = true, resumePlayback = true)
         } catch (error: Exception) {
             _errorMessage.value = friendlyPrepareError(error)
             Log.w(TAG, "Playback preparation failed (${error.javaClass.simpleName})")
@@ -490,11 +571,9 @@ class PlayerManager(
             pendingQualitySwitch = pending
             scheduleQualitySwitchTimeout(pending)
             // A pending automatic retry belongs to the old source and must not race the swap.
-            playbackGeneration += 1
-            retryJob?.cancel()
-            retryJob = null
-            _retryStatus.value = null
+            recoveryCoordinator.onQualitySwitchStarted()
             playbackRequest = request.copy(streamUrl = streamUrl)
+            recoveryCoordinator.onQualityStreamUpdated(streamUrl)
             activeQuality = variant
             // A different rendition is a different byte cost for the same reserve. The running
             // player keeps its window; this is the evidence for the next one.
@@ -523,6 +602,7 @@ class PlayerManager(
         pending.phase = QualitySwitchPhase.RESTORING
         scheduleQualitySwitchTimeout(pending)
         playbackRequest = pending.previousRequest
+        recoveryCoordinator.onQualityStreamUpdated(pending.previousRequest.streamUrl)
         activeQuality = pending.previousQuality
         noteActiveBitrate()
         try {
@@ -639,9 +719,12 @@ class PlayerManager(
             .build()
 
         val mediaSource = mediaSourceFactory.createMediaSource(mediaItem)
-        exoPlayer.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        exoPlayer.setMediaSource(mediaSource, safeStartMs)
         exoPlayer.prepare()
-        _currentPositionMs.value = startPositionMs.coerceAtLeast(0L)
+        lastKnownPositionMs = safeStartMs
+        _currentPositionMs.value = safeStartMs
+        recoveryCoordinator.updatePosition(safeStartMs)
 
         exoPlayer.playWhenReady = resumePlayback
     }
@@ -659,91 +742,36 @@ class PlayerManager(
         else -> error.userFacingMessage(context, R.string.player_error_prepare)
     }
 
-    private fun scheduleAutomaticRetry(error: PlaybackException): Boolean {
-        if (!retryBudget.canRetry(MAX_AUTOMATIC_RETRIES) || !isTransient(error)) return false
-        val request = playbackRequest ?: return false
-        val generation = playbackGeneration
-        val attempt = retryBudget.registerFailure()
-        totalRetryCount += 1
-        val delayMs = retryDelayMs(attempt)
-        _retryStatus.value = context.getString(R.string.player_retry_status, attempt, MAX_AUTOMATIC_RETRIES)
-        retryJob?.cancel()
-        retryJob = coroutineScope.launch(Dispatchers.Main) {
-            delay(delayMs)
-            if (generation != playbackGeneration) return@launch
-            Log.i(TAG, "Automatic playback retry $attempt/$MAX_AUTOMATIC_RETRIES")
-            val resumePlayback = exoPlayer.playWhenReady
-            val positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            try {
-                // The stream address is resolved again. A runtime error often means
-                // that the previous address expired, and reusing it would fail again.
-                val streamUrl = resolveStreamUrlForRetry(request, positionMs)
-                // The resolution is suspending: a new film or a stop may have started
-                // meanwhile, and its state must not receive the outcome of this retry.
-                if (generation != playbackGeneration) return@launch
-                if (streamUrl == null) {
-                    // The dialog contradicts a stale "Retrying n/3" chip, so the chip is cleared
-                    // on every path that leaves the retry without a playback.
-                    _retryStatus.value = null
-                    _errorMessage.value = context.getString(R.string.player_error_stream_address_refresh)
-                    Log.w(TAG, "Automatic retry failed because the stream address could not be refreshed")
-                    return@launch
-                }
-                startPlayback(
-                    streamUrl = streamUrl,
-                    startPositionMs = positionMs,
-                    title = request.title,
-                    headers = request.headers,
-                    resetPlaybackSpeed = false,
-                    resumePlayback = resumePlayback
-                )
-            } catch (cancelled: CancellationException) {
-                // A stopped or replaced playback cancels the retry; the new state must not
-                // receive an error message from the abandoned attempt.
-                throw cancelled
-            } catch (error: Exception) {
-                if (generation != playbackGeneration) return@launch
-                // The dialog contradicts a stale "Retrying n/3" chip, so the chip is cleared
-                // on every path that leaves the retry without a playback.
-                _retryStatus.value = null
-                _errorMessage.value = friendlyPrepareError(error)
-                Log.w(TAG, "Automatic retry preparation failed (${error.javaClass.simpleName})")
-            }
+    private fun updateKnownPosition(positionMs: Long) {
+        if (positionMs < 0L) return
+        if (positionMs > 0L || _playbackState.value != Player.STATE_IDLE) {
+            lastKnownPositionMs = positionMs
+            _currentPositionMs.value = positionMs
+            recoveryCoordinator.updatePosition(positionMs)
         }
-        return true
     }
 
-    /**
-     * Asks the owner of the playback for a fresh stream address.
-     *
-     * Without a provider the previous address is used again, because some streams
-     * stay valid and the retry only has to restart the transfer.
-     */
-    private suspend fun resolveStreamUrlForRetry(request: PlaybackRequest, positionMs: Long): String? = resolveRetryStreamUrl(streamUrlProvider, request.itemId, positionMs, request.streamUrl)
+    private fun isTransient(error: PlaybackException): Boolean = when (error.errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        PlaybackException.ERROR_CODE_TIMEOUT -> true
 
-    private fun isTransient(error: PlaybackException): Boolean {
-        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-        ) {
-            return true
-        }
-        if (error.errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return false
-        var cause: Throwable? = error
-        while (cause != null) {
-            if (cause is HttpDataSource.InvalidResponseCodeException) {
-                return cause.responseCode == 408 || cause.responseCode == 429 || cause.responseCode in 500..599
-            }
-            cause = cause.cause
-        }
-        return false
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> hasTransientHttpStatus(error)
+
+        else -> false
     }
 
     fun play() {
         exoPlayer.play()
+        if (exoPlayer.playbackState == Player.STATE_IDLE && _errorMessage.value == null) {
+            recoveryCoordinator.onResumedWhenIdle()
+        }
     }
 
     fun pause() {
         exoPlayer.pause()
+        recoveryCoordinator.onPaused()
     }
 
     /**
@@ -757,9 +785,7 @@ class PlayerManager(
         if (released) return
         onPlaybackReplaced?.invoke()
         finishQualitySwitch(false)
-        playbackGeneration += 1
-        retryJob?.cancel()
-        retryJob = null
+        recoveryCoordinator.onStopOrRelease()
         // Teardown closes the measurement windows with the playback: a seek correlation that outlived
         // the stopped stream would still credit an instant resume nobody is watching any more.
         pendingSeekCompletionJob?.cancel()
@@ -790,11 +816,13 @@ class PlayerManager(
         val duration = _durationMs.value
         val targetPos = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
         exoPlayer.seekTo(targetPos)
+        lastKnownPositionMs = targetPos
         _currentPositionMs.value = targetPos
+        recoveryCoordinator.updatePosition(targetPos)
     }
 
     fun seekBy(deltaMs: Long) {
-        val current = exoPlayer.currentPosition
+        val current = if (_playbackState.value != Player.STATE_IDLE) exoPlayer.currentPosition else lastKnownPositionMs
         val duration = exoPlayer.duration
         val target = if (duration > 0L) {
             (current + deltaMs).coerceIn(0L, duration)
@@ -802,7 +830,9 @@ class PlayerManager(
             (current + deltaMs).coerceAtLeast(0L)
         }
         exoPlayer.seekTo(target)
+        lastKnownPositionMs = target
         _currentPositionMs.value = target
+        recoveryCoordinator.updatePosition(target)
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -821,15 +851,15 @@ class PlayerManager(
             try {
                 while (isActive) {
                     val pos = exoPlayer.currentPosition
-                    _currentPositionMs.value = pos
-                    notifyPlayerPosition(pos)
+                    updateKnownPosition(pos)
+                    notifyPlayerPosition(lastKnownPositionMs)
                     val dur = exoPlayer.duration
                     if (dur > 0L && _durationMs.value != dur) {
                         _durationMs.value = dur
                     }
                     val watching = _playbackState.value == Player.STATE_READY && _isPlaying.value
                     val now = SystemClock.elapsedRealtime()
-                    retryBudget.track(now, watching)
+                    recoveryCoordinator.trackPlayback(now, watching)
                     // Watched seconds are credited from this tick only: the poll runs while
                     // the player plays, so its cadence bounds what can be claimed.
                     metrics.trackWatchTick(now, watching)
@@ -842,7 +872,7 @@ class PlayerManager(
     }
 
     private fun stopPositionPolling() {
-        retryBudget.stopTracking()
+        recoveryCoordinator.stopTrackingPlayback()
         // Every path that stops the poll also ends the watched stretch: a pause, a stop,
         // a release or the report taken right after one of them.
         metrics.finishWatching()
@@ -861,9 +891,10 @@ class PlayerManager(
         // holds a released player.
         runCatching { onBeforeRelease?.invoke() }
         onBeforeRelease = null
-        playbackGeneration += 1
-        retryJob?.cancel()
-        retryJob = null
+        recoveryCoordinator.onStopOrRelease()
+        if (ownsConnectivitySource) {
+            activeConnectivitySource.release()
+        }
         // Retired while the listener is still attached, so no window of this playback can report
         // a measurement after the player it measured is gone.
         pendingSeekCompletionJob?.cancel()
@@ -891,6 +922,17 @@ class PlayerManager(
         playbackInfo = playbackInfo,
         resolverLatencyMs = resolverLatencyMs,
         variant = activeQuality ?: reportedVariant,
-        totalRetryCount = totalRetryCount
+        totalRetryCount = recoveryCoordinator.retryCount
     )
+}
+
+private fun hasTransientHttpStatus(error: Throwable): Boolean {
+    var cause: Throwable? = error
+    while (cause != null) {
+        if (cause is HttpDataSource.InvalidResponseCodeException) {
+            return cause.responseCode == 408 || cause.responseCode == 429 || cause.responseCode in 500..599
+        }
+        cause = cause.cause
+    }
+    return false
 }
