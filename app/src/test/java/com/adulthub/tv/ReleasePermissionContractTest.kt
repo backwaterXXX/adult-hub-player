@@ -94,9 +94,16 @@ class ReleasePermissionContractTest {
         )
         // Anything past the default network would be a request for a particular kind of link, which is
         // what the survey and the cellular flags are for - and a player needs neither.
-        for (unused in listOf("requestNetwork(", "NetworkRequest", "registerNetworkCallback(", "getNetworkInfo(")) {
+        for (unused in listOf("requestNetwork(", "NetworkRequest", "getNetworkInfo(")) {
             assertFalse("'$unused' would spend the permission on more than watching", connectivitySource.contains(unused))
         }
+        // The retirement is spelled "un" then "register", so the boundary is what separates a second
+        // registration from the one callback this release is allowed to ask for.
+        assertEquals(
+            "a bare registration would leave a listener nobody retires",
+            0,
+            Regex("\\bregisterNetworkCallback\\(").findAll(connectivitySource).count()
+        )
         assertTrue(connectivitySource.contains("NET_CAPABILITY_INTERNET"))
     }
 
