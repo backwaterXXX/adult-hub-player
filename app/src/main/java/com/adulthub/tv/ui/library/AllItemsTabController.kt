@@ -35,6 +35,7 @@ internal class AllItemsTabController(
 ) {
     private var allItemsLoadJob: Job? = null
     private var allItemsGeneration = 0L
+
     // The taxonomy lists belong to the catalogue as a whole, not to one walk through it: they are only
     // invalid once the state itself is thrown away, so paging or refreshing the items must not drop a
     // list that is on its way, while signing out must not leave the previous account's options behind.

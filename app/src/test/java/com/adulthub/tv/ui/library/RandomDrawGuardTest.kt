@@ -17,7 +17,10 @@ class RandomDrawGuardTest {
         val guard = RandomDrawGuard()
         var started = 0
 
-        val token = guard.begin { ++started; Job() }
+        val token = guard.begin {
+            ++started
+            Job()
+        }
 
         assertEquals(1, started)
         assertTrue(guard.isCurrent(token))

@@ -439,7 +439,6 @@ class LibraryRepositoryTest {
         coVerify(atLeast = 1) { mockApi.getVideos(offset = 0, limit = 1, sort = "latest", direction = "desc") }
     }
 
-
     @Test
     fun `getRandomItemsPage derives seed and hasMore when the server omits them`() = runTest {
         coEvery {
