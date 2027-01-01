@@ -6,10 +6,11 @@ import kotlinx.coroutines.CancellationException
  * Tracks the automatic retry budget of a playback.
  *
  * The budget covers consecutive failures. It is given back after the media really
- * played for a while. Only the wall clock time between two ticks counts, and only
+ * played for a while, and the playing that counts is one uninterrupted stretch that
+ * followed the last failure. Only the wall clock time between two ticks counts, and only
  * while the player is ready and playing: a seek, a pause, a buffering phase or a
- * changed speed cannot shorten the way to a stable playback, and a jump of the
- * position cannot fake it either.
+ * changed speed cannot shorten the way to a stable playback, and a jump of the position
+ * cannot fake it either.
  */
 internal class RetryBudget(
     private val stablePlaybackThresholdMs: Long
@@ -28,7 +29,29 @@ internal class RetryBudget(
     /** Registers a failure and returns the number of the attempt. */
     fun registerFailure(): Int {
         attempts += 1
+        // A stretch of playing that ended in a failure says nothing about the link, so the time
+        // before it stops counting. Without this, a film that plays twenty seconds, fails, plays
+        // fifteen and fails again pays out the threshold in instalments, and the automatic retries
+        // of a stream that never holds together are handed back forever.
+        invalidateStableProgress()
         return attempts
+    }
+
+    /**
+     * Ends the progress towards the refund without spending an attempt, for a failure that found the
+     * budget already spent.
+     *
+     * The picture before such a failure is no evidence of a stable stream either. Without this, a film
+     * that dies once a dozen seconds tops the threshold up from the bursts between its deaths and is
+     * handed another round of asks, which is the loop the bound exists to end.
+     */
+    fun registerBlockedFailure() {
+        invalidateStableProgress()
+    }
+
+    private fun invalidateStableProgress() {
+        stablePlaybackMs = 0L
+        lastPlayingTickMs = null
     }
 
     /**
@@ -48,13 +71,16 @@ internal class RetryBudget(
     }
 
     /**
-     * Ends the current measurement without touching the used attempts.
+     * Ends the current measurement and the claim to the refund, without touching the used attempts.
      *
-     * Position polling stops while the player is paused or buffering, so the next
-     * tick starts from scratch instead of counting the whole break as playback.
+     * Position polling stops while the player is paused or buffering, so the next tick starts from
+     * scratch instead of counting the whole break as playback. The seconds gathered before the break
+     * go with it: a film that shows a second of picture, buffers, and shows another second never
+     * played stably, and adding its bursts up to the threshold would hand the asks back forever.
+     * This is the loop the bound exists to end, reached here without a single failure in between.
      */
     fun stopTracking() {
-        lastPlayingTickMs = null
+        invalidateStableProgress()
     }
 
     /** Forgets the budget, for example when a new playback starts. */

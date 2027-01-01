@@ -67,6 +67,20 @@ internal class PlaybackRecoveryCoordinator(
     private var pausedWithPendingRecovery = false
     private var armedFailureNetworkEpoch = 0L
     private var lastAttemptNetworkEpoch = 0L
+
+    /**
+     * The link epoch this run of failures started on, which is the return the run is waiting for.
+     *
+     * Every attempt samples the link again, so the epoch of the last one can already be the return:
+     * a link that came back while the final ask was on its way would be armed away as a return that
+     * has happened, and the viewer would have to drop the connection a second time to be handed the
+     * film back. Sampling at the failure keeps one bounded ask owed to a link that really came back.
+     *
+     * Reaching ready does not move it: a film that dies between its rebuffers reaches ready over and
+     * over, and only a refund or a new film ends the run. A resume by hand does move it, because that
+     * ask spends the link it is made on.
+     */
+    private var seriesFailureNetworkEpoch = 0L
     private var lastConsumedRecoveryEpoch = Long.MIN_VALUE
 
     val retryCount: Int
@@ -86,6 +100,7 @@ internal class PlaybackRecoveryCoordinator(
         networkRecoveriesUsed = 0
         lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
         armedFailureNetworkEpoch = lastAttemptNetworkEpoch
+        seriesFailureNetworkEpoch = lastAttemptNetworkEpoch
         lastConsumedRecoveryEpoch = Long.MIN_VALUE
         target = newTarget.copy(positionMs = newTarget.positionMs.coerceAtLeast(0L))
     }
@@ -174,6 +189,9 @@ internal class PlaybackRecoveryCoordinator(
             listener.onRefreshFailed(activeTarget)
             return
         }
+        // The gesture spends the link it is made on, so the wait that follows is for the next one. A
+        // resume that reported instead of asking retires nothing.
+        seriesFailureNetworkEpoch = lastAttemptNetworkEpoch
         refreshAndStart(expectedGeneration, activeTarget, lastAttemptNetworkEpoch)
     }
 
@@ -193,16 +211,25 @@ internal class PlaybackRecoveryCoordinator(
         val canRecover = isTransient && activeTarget != null && isPlaybackIntended()
         return if (!canRecover) {
             false
-        } else if (retryBudget.canRetry(config.maxAutomaticRetries)) {
-            val attempt = retryBudget.registerFailure()
-            totalRetryCount += 1
-            lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
-            listener.onRetryStatus(attempt, config.maxAutomaticRetries)
-            launchRetryLoop(generation, attempt)
-            true
         } else {
-            armNetworkRecovery(generation, lastAttemptNetworkEpoch)
-            false
+            if (retryBudget.attemptCount == 0) {
+                seriesFailureNetworkEpoch = connectivitySource.state.value.networkEpoch
+            }
+            if (retryBudget.canRetry(config.maxAutomaticRetries)) {
+                val attempt = retryBudget.registerFailure()
+                totalRetryCount += 1
+                lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+                listener.onRetryStatus(attempt, config.maxAutomaticRetries)
+                launchRetryLoop(generation, attempt)
+                true
+            } else {
+                // Nothing was spent here, and the film still died: the playing before that death may
+                // not be counted towards the refund, or a stream that dies every dozen seconds would
+                // buy another round of asks out of the bursts between its deaths.
+                retryBudget.registerBlockedFailure()
+                armNetworkRecovery(generation, seriesFailureNetworkEpoch)
+                false
+            }
         }
     }
 
@@ -248,7 +275,7 @@ internal class PlaybackRecoveryCoordinator(
             !retryBudget.canRetry(config.maxAutomaticRetries) -> {
                 listener.onClearRetryStatus()
                 listener.onRefreshFailed(activeTarget)
-                armNetworkRecovery(expectedGeneration, lastAttemptNetworkEpoch, cancelExistingJob = false)
+                armNetworkRecovery(expectedGeneration, seriesFailureNetworkEpoch, cancelExistingJob = false)
                 NO_FURTHER_ATTEMPT
             }
 
