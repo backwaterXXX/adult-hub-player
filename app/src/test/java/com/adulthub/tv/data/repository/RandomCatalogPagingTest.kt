@@ -5,8 +5,6 @@ import com.adulthub.tv.data.api.CatalogVideoItemDto
 import com.adulthub.tv.data.api.CatalogVideoListResponseDto
 import com.adulthub.tv.data.model.ItemFilter
 import com.adulthub.tv.data.model.TvItem
-import io.mockk.every
-import io.mockk.mockk
 import kotlin.random.Random
 import kotlinx.coroutines.test.runTest
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -91,8 +89,7 @@ class RandomCatalogPagingTest {
         val played = TvItem(id = "b", title = "b", isPlayed = true)
         val all = listOf(unplayed, played)
 
-        assertEquals(listOf("b"), all.dropPlayed(setOf(ItemFilter.IS_PLAYED)).map { it.id })
-        assertEquals(listOf("a", "b"), all.dropPlayed(emptySet()).map { it.id })
+        assertEquals(listOf("a", "b"), applyPlayedStateFilter(all, emptySet()).map { it.id })
         assertEquals(listOf("a"), applyPlayedStateFilter(all, setOf(ItemFilter.IS_UNPLAYED)).map { it.id })
         assertEquals(listOf("b"), applyPlayedStateFilter(all, setOf(ItemFilter.IS_PLAYED)).map { it.id })
     }
@@ -344,13 +341,13 @@ class RandomCatalogPagingTest {
         assertEquals(listOf(8..9), cyclicWindows(10, 8, 2))
         assertEquals(listOf(2..5, 0..0), cyclicWindows(6, 2, 5))
         assertEquals(listOf(0..4), cyclicWindows(5, 0, 40))
-        assertEquals(listOf(3..7), cyclicWindows(5, 8, 5))
+        assertEquals(listOf(3..4, 0..2), cyclicWindows(5, 8, 5))
         assertEquals(emptyList<IntRange>(), cyclicWindows(0, 3, 10))
         assertEquals(emptyList<IntRange>(), cyclicWindows(10, 3, 0))
         assertEquals(
             "one cycle covers every position exactly once",
             (0 until 10).toList(),
-            cyclicWindows(10, 7, 10).flatMap { it.toList() }
+            cyclicWindows(10, 7, 10).flatMap { it.toList() }.sorted()
         )
     }
 
@@ -365,10 +362,8 @@ class RandomCatalogPagingTest {
         assertEquals(setOf(ItemFilter.IS_FAVORITE), query.filters)
     }
 
-    private fun unsupported(code: Int, body: String? = null): Throwable {
-        val response = mockk<Response<*>>()
-        every { response.code() } returns code
-        every { response.errorBody() } returns body?.toResponseBody()
-        return HttpException(response)
-    }
+    /** A real `Response.error`, because `HttpException` reads the raw response it is built from. */
+    private fun unsupported(code: Int, body: String? = null): Throwable = HttpException(
+        Response.error<Any>(code, (body ?: "").toResponseBody(null))
+    )
 }

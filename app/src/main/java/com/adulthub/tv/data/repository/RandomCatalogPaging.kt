@@ -43,9 +43,6 @@ internal fun pageStart(
     requestedOffset: Int
 ): Int = if (response.offset == 0 && requestedOffset > 0) requestedOffset else response.offset
 
-/** "Played" has no server parameter, so it is the one filter the client still applies. */
-internal fun List<TvItem>.dropPlayed(filters: Set<ItemFilter>): List<TvItem> = if (ItemFilter.IS_PLAYED in filters) filter { it.isPlayed } else this
-
 internal fun randomItemsPage(
     ordered: List<TvItem>,
     response: CatalogVideoListResponseDto,
@@ -71,6 +68,11 @@ internal fun appendDistinct(
     items.forEach { collected.putIfAbsent(it.id, it) }
 }
 
+/**
+ * The played-state narrowing the walk answers with. `unwatched_only` is a server parameter and
+ * `played only` is not, so both are enforced on the records here as well: a sample must never show a
+ * film the filter excludes, while the offset still advances by the records the server returned.
+ */
 internal fun applyPlayedStateFilter(items: List<TvItem>, filters: Set<ItemFilter>): List<TvItem> = when {
     ItemFilter.IS_UNPLAYED in filters -> items.filter { !it.isPlayed }
     ItemFilter.IS_PLAYED in filters -> items.filter { it.isPlayed }
@@ -196,7 +198,8 @@ internal suspend fun fetchFallbackRandomPage(
     for (window in cyclicWindows(total, anchor, query.limit)) {
         val response = latestVideos(api, query, offset = window.first, limit = window.count())
         fetched += response.items.size
-        appendDistinct(response.items.map { it.toTvItem(baseUrl) }.dropPlayed(query.filters), collected)
+        val records = response.items.map { it.toTvItem(baseUrl) }
+        appendDistinct(applyPlayedStateFilter(records, query.filters), collected)
     }
     val ordered = collected.values.toList().shuffled(legacyOrderRandom(query, anchor))
     return TvItemsPage(
@@ -230,8 +233,7 @@ internal fun seededRandomPage(
     baseUrl: String,
     query: RandomPageQuery
 ): TvItemsPage {
-    val ordered = response.items.map { it.toTvItem(baseUrl) }
-        .dropPlayed(query.filters)
+    val ordered = applyPlayedStateFilter(response.items.map { it.toTvItem(baseUrl) }, query.filters)
         .distinctBy { it.id }
     return randomItemsPage(
         ordered = ordered,
@@ -365,7 +367,7 @@ internal suspend fun drawUniformItem(
         if (response == null) {
             unsupported = true
         } else {
-            pick = response.items.map { it.toTvItem(baseUrl) }.dropPlayed(query.filters).firstOrNull(matches)
+            pick = applyPlayedStateFilter(response.items.map { it.toTvItem(baseUrl) }, query.filters).firstOrNull(matches)
             exhausted = pick == null && response.totalCount <= 0
         }
     }
@@ -390,10 +392,9 @@ private suspend fun drawLegacyUniformItem(
     // window of the newest films; an empty catalogue is answered by the probe alone.
     while (pick == null && total > 0 && attempt < MAX_LEGACY_DRAW_ATTEMPTS) {
         attempt += 1
-        pick = latestVideos(api, query, offset = if (total <= 1) 0 else draw.nextInt(total), limit = 1).items
+        val records = latestVideos(api, query, offset = if (total <= 1) 0 else draw.nextInt(total), limit = 1).items
             .map { it.toTvItem(baseUrl) }
-            .dropPlayed(query.filters)
-            .firstOrNull(matches)
+        pick = applyPlayedStateFilter(records, query.filters).firstOrNull(matches)
     }
     return pick
 }

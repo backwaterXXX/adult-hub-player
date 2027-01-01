@@ -104,7 +104,7 @@ class B17StateAndFocusTest {
                 homeRandomRefreshes += refresh
                 // One seed names one ordering, so replaying a seed must show the same row and a new
                 // seed must show another one - exactly what the server-side walk guarantees.
-                val draw = homeRandomSeeds.indexOf(seed) + 1
+                val draw = homeRandomSeeds.distinct().indexOf(seed) + 1
                 return Result.success(listOf(TvItem(id = "rand-$draw", title = "Random $draw")))
             }
 

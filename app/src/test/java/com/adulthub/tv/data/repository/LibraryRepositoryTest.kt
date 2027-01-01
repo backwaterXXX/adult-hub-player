@@ -100,7 +100,7 @@ class LibraryRepositoryTest {
     fun `getRandomItemFiltered keeps the selected performer in the request`() = runTest {
         val performer = "11111111-1111-1111-1111-111111111111"
         coEvery {
-            mockApi.getVideos(performerId = performer, limit = any())
+            mockApi.getVideos(limit = 1, sort = "random", performerId = performer, refresh = true)
         } returns CatalogVideoListResponseDto(
             items = listOf(CatalogVideoItemDto(id = "video-1", title = "Same Performer")),
             totalCount = 1
@@ -110,7 +110,7 @@ class LibraryRepositoryTest {
 
         assertTrue(result.isSuccess)
         assertEquals("video-1", result.getOrThrow()?.id)
-        coVerify(exactly = 1) { mockApi.getVideos(performerId = performer) }
+        coVerify(exactly = 1) { mockApi.getVideos(limit = 1, sort = "random", performerId = performer, refresh = true) }
     }
 
     @Test
@@ -211,7 +211,8 @@ class LibraryRepositoryTest {
                 category = any(),
                 studio = any(),
                 performerId = "performer-slug-42",
-                isFavorite = any()
+                isFavorite = any(),
+                refresh = any()
             )
         } returns mockResponse
 
@@ -277,7 +278,8 @@ class LibraryRepositoryTest {
                 minDuration = 600,
                 maxDuration = 1200,
                 unwatchedOnly = true,
-                excludeVideoId = "movie-1"
+                excludeVideoId = "movie-1",
+                refresh = true
             )
         } returns response
 
@@ -291,7 +293,8 @@ class LibraryRepositoryTest {
                 minDuration = 600,
                 maxDuration = 1200,
                 unwatchedOnly = true,
-                excludeVideoId = "movie-1"
+                excludeVideoId = "movie-1",
+                refresh = true
             )
         }
     }

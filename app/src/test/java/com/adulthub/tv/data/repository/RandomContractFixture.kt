@@ -4,7 +4,6 @@ import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.CatalogVideoItemDto
 import com.adulthub.tv.data.api.CatalogVideoListResponseDto
 import io.mockk.coEvery
-import io.mockk.every
 import io.mockk.mockk
 import java.security.MessageDigest
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -126,12 +125,9 @@ internal class FakeCatalogServer(
 
     private fun md5Hex(value: String): String = MessageDigest.getInstance("MD5").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
-    private fun httpException(code: Int, body: String?): HttpException {
-        val response = mockk<Response<*>>()
-        every { response.code() } returns code
-        every { response.errorBody() } returns body?.toResponseBody(null)
-        return HttpException(response)
-    }
+    private fun httpException(code: Int, body: String?): HttpException = HttpException(
+        Response.error<Any>(code, (body ?: "").toResponseBody(null))
+    )
 }
 
 internal fun catalogIds(count: Int, prefix: String = "v"): List<String> = (1..count).map { "$prefix-$it" }
