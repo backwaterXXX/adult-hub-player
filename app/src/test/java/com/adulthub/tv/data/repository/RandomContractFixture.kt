@@ -67,7 +67,6 @@ internal class FakeCatalogServer(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any()
             )
         } coAnswers {
-            val args = call.originalArgs
             answer(
                 FakeVideoRequest(
                     offset = args[0] as Int,
@@ -93,7 +92,7 @@ internal class FakeCatalogServer(
 
     fun answer(request: FakeVideoRequest): CatalogVideoListResponseDto {
         requests += request
-        if (request.sort == "random" && !randomCapable) throw httpException(request.rejectStatus, rejectBody)
+        if (request.sort == "random" && !randomCapable) throw httpException(rejectStatus, rejectBody)
         val effective = effectiveSeed(request)
         val eligible = request.excludeVideoId?.let { excluded -> ids.filter { it != excluded } } ?: ids
         val ordered = if (request.sort == "random") seededOrder(eligible, effective) else eligible

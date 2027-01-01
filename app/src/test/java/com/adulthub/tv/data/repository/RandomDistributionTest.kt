@@ -47,8 +47,9 @@ class RandomDistributionTest {
                 api,
                 baseUrl,
                 RandomPageQuery(startIndex = 0, limit = 1, seed = "seed-$index"),
-                candidates = 1
-            ) { true }
+                candidates = 1,
+                matches = { true }
+            )
             drawn += checkNotNull(item) { "draw $index returned nothing from a catalogue of ${catalogue.size}" }.id
         }
 
@@ -87,7 +88,7 @@ class RandomDistributionTest {
         // A legacy draw is three requests: the rejected `sort=random`, the total probe and the picked
         // position, so the drawn offset is the last record of every triple.
         repeat(1200) {
-            drawUniformItem(api, baseUrl, RandomPageQuery(startIndex = 0, limit = 1, refresh = true), candidates = 1, random = stream) { true }
+            drawUniformItem(api, baseUrl, RandomPageQuery(startIndex = 0, limit = 1, refresh = true), candidates = 1, random = stream, matches = { true })
         }
 
         val offsets = server.requests.chunked(3).map { draw -> draw.last().offset }

@@ -259,8 +259,9 @@ class RandomCatalogPagingTest {
             server.api(),
             baseUrl,
             RandomPageQuery(startIndex = 0, limit = 1, seed = "s", refresh = true),
-            candidates = 2
-        ) { false }
+            candidates = 2,
+            matches = { false }
+        )
 
         assertNull(item)
         assertEquals(MAX_RANDOM_DRAW_ATTEMPTS, server.requests.size)
@@ -271,7 +272,7 @@ class RandomCatalogPagingTest {
     fun `an empty catalogue is reported by a single draw request`() = runTest {
         val server = FakeCatalogServer(emptyList())
 
-        val item = drawUniformItem(server.api(), baseUrl, RandomPageQuery(startIndex = 0, limit = 1, seed = "s"), candidates = 1) { true }
+        val item = drawUniformItem(server.api(), baseUrl, RandomPageQuery(startIndex = 0, limit = 1, seed = "s"), candidates = 1, matches = { true })
 
         assertNull(item)
         assertEquals(1, server.requests.size)
@@ -286,8 +287,9 @@ class RandomCatalogPagingTest {
             baseUrl,
             RandomPageQuery(startIndex = 0, limit = 1, seed = "s"),
             candidates = 1,
-            random = Random(2)
-        ) { true }
+            random = Random(2),
+            matches = { true }
+        )
 
         assertNull(item)
         assertEquals(listOf("random", "latest"), server.requests.map { it.sort })
