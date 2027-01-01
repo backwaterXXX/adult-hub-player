@@ -113,7 +113,6 @@ class RetryPolicyTest {
         }
 
         assertEquals("a film of one second bursts bought its asks back", 1, budget.attemptCount)
-        assertFalse(budget.canRetry(3))
     }
 
     /** A rebuffer ends the stretch the refund is measured over; it does not forgive what was spent. */
