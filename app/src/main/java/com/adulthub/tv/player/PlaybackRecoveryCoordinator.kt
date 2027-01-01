@@ -237,6 +237,7 @@ internal class PlaybackRecoveryCoordinator(
         // again rather than the target this ask was made for.
         return when {
             !stillActive(expectedGeneration) -> NO_FURTHER_ATTEMPT
+
             refreshedUrl != null -> {
                 val updatedTarget = activeTarget.copy(streamUrl = refreshedUrl)
                 target = updatedTarget
