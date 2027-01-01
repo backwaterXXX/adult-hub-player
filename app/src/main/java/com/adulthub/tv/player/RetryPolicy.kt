@@ -6,10 +6,10 @@ import kotlinx.coroutines.CancellationException
  * Tracks the automatic retry budget of a playback.
  *
  * The budget covers consecutive failures. It is given back after the media really
- * played for a while. Only the wall clock time between two ticks counts, and only
- * while the player is ready and playing: a seek, a pause, a buffering phase or a
- * changed speed cannot shorten the way to a stable playback, and a jump of the
- * position cannot fake it either.
+ * played for a while, and the playing that counts is the playing that followed the last
+ * failure. Only the wall clock time between two ticks counts, and only while the player is
+ * ready and playing: a seek, a pause, a buffering phase or a changed speed cannot shorten
+ * the way to a stable playback, and a jump of the position cannot fake it either.
  */
 internal class RetryBudget(
     private val stablePlaybackThresholdMs: Long
@@ -28,6 +28,12 @@ internal class RetryBudget(
     /** Registers a failure and returns the number of the attempt. */
     fun registerFailure(): Int {
         attempts += 1
+        // A stretch of playing that ended in a failure says nothing about the link, so the time
+        // before it stops counting. Without this, a film that plays twenty seconds, fails, plays
+        // fifteen and fails again pays out the threshold in instalments, and the automatic retries
+        // of a stream that never holds together are handed back forever.
+        stablePlaybackMs = 0L
+        lastPlayingTickMs = null
         return attempts
     }
 
