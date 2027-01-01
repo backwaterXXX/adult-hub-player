@@ -89,6 +89,49 @@ class RetryPolicyTest {
         assertEquals(1, budget.attemptCount)
     }
 
+    /**
+     * The cadence the box actually showed: a second of picture, then buffering, then another second.
+     * No failure is thrown between the bursts, so nothing ever calls the budget with one - only the
+     * poll stopping says the picture ended. Added up, those seconds pass the threshold of a stable
+     * playback, and the asks of a film that never held together are handed back without a refund ever
+     * being earned.
+     */
+    @Test
+    fun `a rebuffer between two seconds of picture ends the claim to the refund`() {
+        val budget = RetryBudget(30_000L)
+        budget.registerFailure()
+
+        var now = 0L
+        repeat(40) {
+            // Two polls of ready picture is the second the viewer saw, and then the player buffers.
+            repeat(2) {
+                now += 1_000L
+                budget.track(now, playing = true)
+            }
+            now += 500L
+            budget.stopTracking()
+        }
+
+        assertEquals("a film of one second bursts bought its asks back", 1, budget.attemptCount)
+    }
+
+    /** A rebuffer ends the stretch the refund is measured over; it does not forgive what was spent. */
+    @Test
+    fun `stopping the measurement keeps the attempts that were spent`() {
+        val budget = RetryBudget(30_000L)
+        repeat(3) { budget.registerFailure() }
+
+        var now = 0L
+        repeat(10) {
+            now += 1_000L
+            budget.track(now, playing = true)
+        }
+        budget.stopTracking()
+
+        assertEquals("a buffering phase is not a new film", 3, budget.attemptCount)
+        assertFalse(budget.canRetry(3))
+    }
+
     @Test
     fun `a seek cannot fake the elapsed time`() {
         val budget = RetryBudget(30_000L)
@@ -132,6 +175,85 @@ class RetryPolicyTest {
         budget.registerFailure()
         assertFalse(budget.canRetry(3))
         assertEquals(3, budget.attemptCount)
+    }
+
+    /**
+     * The shape of a film that dies shortly after every attempt: playing, then a failure, again and
+     * again. Twenty minutes of those bursts is more wall clock than the threshold, and more playing
+     * than a healthy film needs, yet none of it happened after the last failure - so none of it may
+     * hand the asks back. A budget that a broken stream refills by being broken is not a bound, and
+     * the viewer of that film is left in a loop of a second of picture and a wait instead of ever
+     * being told the playback is spent.
+     */
+    @Test
+    fun `playing that died in a failure does not pay for the next attempt`() {
+        val budget = RetryBudget(30_000L)
+        var now = 0L
+
+        repeat(20) {
+            budget.registerFailure()
+            // Twelve seconds of picture, which is more than a poll apart and so does measure.
+            repeat(12) {
+                now += 1_000L
+                budget.track(now, playing = true)
+            }
+        }
+
+        assertEquals("a dying stream bought back its budget", 20, budget.attemptCount)
+        assertFalse(budget.canRetry(3))
+    }
+
+    /**
+     * The other half of the same loop: a failure the coordinator could not act on, because the budget
+     * was already spent. It buys no attempt, and it must still end the claim that the film is stable -
+     * a dozen seconds of picture between two deaths is not a playback that earned another round.
+     */
+    @Test
+    fun `a failure that bought no attempt still ends the claim to a refund`() {
+        val budget = RetryBudget(30_000L)
+        var now = 0L
+
+        repeat(3) {
+            budget.registerFailure()
+        }
+        assertFalse(budget.canRetry(3))
+
+        repeat(20) {
+            now += 1_000L
+            budget.track(now, playing = true)
+        }
+        budget.registerBlockedFailure()
+        repeat(20) {
+            now += 1_000L
+            budget.track(now, playing = true)
+        }
+
+        assertEquals("a blocked failure refunded the budget", 3, budget.attemptCount)
+        assertFalse(budget.canRetry(3))
+    }
+
+    @Test
+    fun `the playing that follows the last failure buys the budget back`() {
+        val budget = RetryBudget(30_000L)
+        var now = 0L
+
+        repeat(3) {
+            budget.registerFailure()
+            repeat(12) {
+                now += 1_000L
+                budget.track(now, playing = true)
+            }
+        }
+        assertFalse(budget.canRetry(3))
+
+        // The film held together after the last failure, which is the evidence the refund asks for.
+        repeat(32) {
+            now += 1_000L
+            budget.track(now, playing = true)
+        }
+
+        assertEquals(0, budget.attemptCount)
+        assertTrue(budget.canRetry(3))
     }
 
     @Test
