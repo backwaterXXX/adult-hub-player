@@ -213,7 +213,9 @@ class LibraryViewModel(
         _uiState.update { it.copy(selectedTab = tab) }
         when (tab) {
             LibraryTab.ALL -> if (_uiState.value.allState.items.isEmpty()) loadAllItems(reset = true)
-            LibraryTab.RANDOM -> if (_uiState.value.randomState.items.isEmpty()) randomTab.loadRandom(reset = true)
+            // Records already walked are progress even when the grid shows none of them: a filter can
+            // empty every loaded page, and a reset would throw that walk's seed and offset away.
+            LibraryTab.RANDOM -> if (_uiState.value.randomState.rawItems.isEmpty()) randomTab.loadRandom(reset = true)
             LibraryTab.CATEGORIES -> if (_uiState.value.categoriesState.categories.isEmpty()) loadCategories()
             LibraryTab.ACTORS -> if (_uiState.value.actorsState.allPersons.isEmpty()) loadActors()
             LibraryTab.STUDIOS -> if (_uiState.value.studiosState.studios.isEmpty()) loadStudios()

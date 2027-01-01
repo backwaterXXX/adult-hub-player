@@ -75,6 +75,9 @@ internal class RandomTabController(
         }
         val startOffset = if (reset) 0 else state.nextStartIndex
         val requestRefresh = reset && refresh
+        // The seed of a walk is known before its first page answers, so a catalogue edit that arrives
+        // while that page is still in flight re-uses it instead of drawing a different ordering.
+        if (reset) currentSeed = requestedSeed
         requestInFlight = true
         loadJob = scope.launch {
             try {
@@ -349,6 +352,7 @@ internal class RandomTabController(
     }
 
     fun setQuality(tier: QualityTier) {
+        if (uiState.value.randomState.quality == tier) return
         update { it.copy(quality = tier) }
         loadRandom(reset = true)
     }
@@ -364,16 +368,21 @@ internal class RandomTabController(
     }
 
     fun selectGenre(genre: TvCategory?) {
+        // Confirming the option that is already active is not a filter change: the promised walk and
+        // its position stay, instead of the grid being cleared for a fresh draw of the same set.
+        if (uiState.value.randomState.selectedGenre?.id == genre?.id) return
         update { it.copy(selectedGenre = genre) }
         loadRandom(reset = true)
     }
 
     fun selectStudio(studio: TvStudio?) {
+        if (uiState.value.randomState.selectedStudio?.id == studio?.id) return
         update { it.copy(selectedStudio = studio) }
         loadRandom(reset = true)
     }
 
     fun selectPerformer(performer: TvPerson?) {
+        if (uiState.value.randomState.selectedPerformer?.id == performer?.id) return
         update { it.copy(selectedPerformer = performer) }
         loadRandom(reset = true)
     }

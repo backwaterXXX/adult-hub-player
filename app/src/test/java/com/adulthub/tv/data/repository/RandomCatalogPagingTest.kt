@@ -362,6 +362,17 @@ class RandomCatalogPagingTest {
         assertEquals(setOf(ItemFilter.IS_FAVORITE), query.filters)
     }
 
+    @Test
+    fun `a message about another field is not read as a rejected random parameter`() {
+        // Substring matching would fire on words that merely contain the parameter names and turn a
+        // broken filter into a silent `sort=latest` walk of the newest films.
+        assertFalse(randomRequestUnsupported(unsupported(400, """{"detail":"the list is unsorted"}""")))
+        assertFalse(randomRequestUnsupported(unsupported(400, """{"detail":"seeded content is unavailable"}""")))
+        assertFalse(randomRequestUnsupported(unsupported(422, """{"detail":"refresh_token expired"}""")))
+        assertTrue(randomRequestUnsupported(unsupported(400, """{"detail":"unexpected value for sort"}""")))
+        assertTrue(randomRequestUnsupported(unsupported(422, """{"detail":"seed must be a string"}""")))
+    }
+
     /** A real `Response.error`, because `HttpException` reads the raw response it is built from. */
     private fun unsupported(code: Int, body: String? = null): Throwable = HttpException(
         Response.error<Any>(code, (body ?: "").toResponseBody(null))

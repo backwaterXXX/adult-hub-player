@@ -3,7 +3,6 @@ package com.adulthub.tv.data.repository
 import com.adulthub.tv.data.api.AdultHubApi
 import com.adulthub.tv.data.api.AdultHubClientManager
 import com.adulthub.tv.data.api.CatalogDiscoverResponseDto
-import com.adulthub.tv.data.api.CatalogVideoItemDto
 import com.adulthub.tv.data.api.WatchProgressUpdateDto
 import com.adulthub.tv.data.api.toTvItem
 import com.adulthub.tv.data.local.AccountKeyProvider
@@ -63,6 +62,7 @@ open class LibraryRepository(
 ) {
     private val catalogChanges = MutableStateFlow(0)
     val hiddenVideoChanges = catalogChanges.asStateFlow()
+    private val randomWalkPaths = RandomWalkPaths()
 
     open suspend fun getLibraries(): Result<List<TvLibrary>> = withContext(Dispatchers.IO) {
         try {
@@ -271,11 +271,17 @@ open class LibraryRepository(
                 seed = seed?.takeIf { it.isNotBlank() },
                 refresh = refresh
             )
-            val seeded = requestSeededOrNull(api, query)?.let { seededRandomPage(it, baseUrl, query) }
+            // A walk that already left the seeded path stays on it: page two of a legacy cycle has to
+            // continue page one, and asking for `sort=random` again would splice two orderings together.
+            val seeded = if (randomWalkPaths.isLegacy(query.seed)) {
+                null
+            } else {
+                requestSeededOrNull(api, query)?.let { seededRandomPage(it, baseUrl, query) }
+            }
             // A modern server may answer a seeded walk with an empty page while the catalogue is
             // not empty; that is not an empty draw, so fall through to the uniform legacy walk.
             val page = seeded?.takeUnless { it.items.isEmpty() && it.totalRecordCount > 0 && query.startIndex == 0 }
-                ?: fetchFallbackRandomPage(api, baseUrl, query)
+                ?: fetchFallbackRandomPage(api, baseUrl, query).also { randomWalkPaths.markLegacy(query.seed) }
             Result.success(page)
         } catch (e: CancellationException) {
             throw e
@@ -377,37 +383,47 @@ open class LibraryRepository(
         excludedTags: Set<String>
     ): Result<TvItem?> = withContext(Dispatchers.IO) {
         try {
-            val api = clientManager.getApi()
-            val candidates = if (excludedTags.isEmpty()) 1 else RANDOM_POOL_SIZE
-            val maxDraws = if (excludedTags.isEmpty()) 1 else MAX_RANDOM_DRAW_ATTEMPTS
-            var attempt = 0
-            var matching: CatalogVideoItemDto? = null
+            val query = RandomPageQuery(
+                startIndex = 0,
+                limit = 1,
+                filters = buildSet { if (unwatchedOnly) add(ItemFilter.IS_UNPLAYED) },
+                channelId = channelId,
+                minDuration = minDuration,
+                maxDuration = maxDuration,
+                // The channel is the range this draw stays inside, so the walk is over its records.
+                excludeVideoId = excludeVideoId?.takeIf { it.isNotBlank() },
+                // Without `refresh` the server keeps its hourly bucket, so pressing "draw another"
+                // again in the same hour would hand back the same film.
+                refresh = true
+            )
             // A dense exclusion list can empty a single sample although the channel has films, so the
-            // draw retries on fresh orderings instead of reporting "nothing to draw".
-            while (matching == null && attempt < maxDraws) {
-                attempt += 1
-                val response = api.getVideos(
-                    limit = candidates,
-                    sort = "random",
-                    channelId = channelId,
-                    minDuration = minDuration,
-                    maxDuration = maxDuration,
-                    unwatchedOnly = true.takeIf { unwatchedOnly },
-                    excludeVideoId = excludeVideoId,
-                    // Without `refresh` the server keeps its hourly bucket, so pressing "draw another"
-                    // again in the same hour would hand back the same film.
-                    refresh = true
-                )
-                matching = response.items.firstOrNull { item ->
-                    (item.tags + item.categories).none { tag -> excludedTags.any { it.equals(tag, ignoreCase = true) } }
-                }
-            }
-            Result.success(matching?.toTvItem(clientManager.currentServerUrl.orEmpty()))
+            // draw retries on fresh orderings instead of reporting "nothing to draw". It shares the
+            // catalogue draw, which also covers a server without `sort=random`.
+            val item = drawUniformItem(
+                api = clientManager.getApi(),
+                baseUrl = clientManager.currentServerUrl.orEmpty(),
+                query = query,
+                candidates = randomDrawCandidates(excludedTags.isNotEmpty()),
+                matches = { candidate -> candidate.id != excludeVideoId && !channelExcludes(candidate, excludedTags) }
+            )
+            Result.success(item)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /**
+     * Whether a drawn film carries one of the excluded labels. This is the predicate the channel list
+     * applies in `filterChannelVideos` (categories, title, performers) widened by the tags the grid
+     * also hides, so a draw can never hand back a film the list would not show.
+     */
+    private fun channelExcludes(item: TvItem, excludedTags: Set<String>): Boolean = excludedTags.any { tag ->
+        item.genres.any { it.equals(tag, ignoreCase = true) } ||
+            item.tags.any { it.equals(tag, ignoreCase = true) } ||
+            item.title.contains(tag, ignoreCase = true) ||
+            item.people.any { it.name.equals(tag, ignoreCase = true) }
     }
 
     open suspend fun toggleFavorite(itemId: String, markFavorite: Boolean): Result<Boolean> = withContext(Dispatchers.IO) {

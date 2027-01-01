@@ -35,10 +35,17 @@ internal class AllItemsTabController(
 ) {
     private var allItemsLoadJob: Job? = null
     private var allItemsGeneration = 0L
+    // The taxonomy lists belong to the catalogue as a whole, not to one walk through it: they are only
+    // invalid once the state itself is thrown away, so paging or refreshing the items must not drop a
+    // list that is on its way, while signing out must not leave the previous account's options behind.
+    private var taxonomyGeneration = 0L
     private var allItemsRequestInFlight = false
 
     fun loadGenresForFilter() {
         if (uiState.value.allState.areGenresLoaded || uiState.value.allState.isLoadingGenres) return
+        // The lists feed the Random tab's filter panel too, so an answer that started before the
+        // state was thrown away (signing out) may not populate the one that replaced it.
+        val generation = taxonomyGeneration
         scope.launch {
             uiState.update {
                 it.copy(
@@ -47,6 +54,16 @@ internal class AllItemsTabController(
                 )
             }
             val result = libraryRepository.getGenres()
+            if (generation != taxonomyGeneration) {
+                // A new session owns the state by now: drop the payload and clear the spinner.
+                uiState.update { state ->
+                    state.copy(
+                        allState = state.allState.copy(isLoadingGenres = false),
+                        randomState = state.randomState.copy(isLoadingGenres = false)
+                    )
+                }
+                return@launch
+            }
             uiState.update { state ->
                 val genres = result.getOrDefault(emptyList()).sortedBy { it.name.lowercase() }
                 state.copy(
@@ -67,6 +84,7 @@ internal class AllItemsTabController(
 
     fun loadStudiosForFilter() {
         if (uiState.value.allState.areStudiosLoaded || uiState.value.allState.isLoadingStudios) return
+        val generation = taxonomyGeneration
         scope.launch {
             uiState.update {
                 it.copy(
@@ -77,6 +95,15 @@ internal class AllItemsTabController(
             // The filter panel only needs the names; counting every studio would
             // add one request per studio to a list of several hundred entries.
             val result = studioRepository.getStudios(limit = 500)
+            if (generation != taxonomyGeneration) {
+                uiState.update { state ->
+                    state.copy(
+                        allState = state.allState.copy(isLoadingStudios = false),
+                        randomState = state.randomState.copy(isLoadingStudios = false)
+                    )
+                }
+                return@launch
+            }
             uiState.update { state ->
                 val studios = result.getOrDefault(emptyList()).sortedBy { it.name.lowercase() }
                 state.copy(
@@ -97,6 +124,7 @@ internal class AllItemsTabController(
 
     fun loadPerformersForFilter() {
         if (uiState.value.allState.arePerformersLoaded || uiState.value.allState.isLoadingPerformers) return
+        val generation = taxonomyGeneration
         scope.launch {
             uiState.update {
                 it.copy(
@@ -105,6 +133,15 @@ internal class AllItemsTabController(
                 )
             }
             val result = personRepository.getPersons(limit = 100)
+            if (generation != taxonomyGeneration) {
+                uiState.update { state ->
+                    state.copy(
+                        allState = state.allState.copy(isLoadingPerformers = false),
+                        randomState = state.randomState.copy(isLoadingPerformers = false)
+                    )
+                }
+                return@launch
+            }
             uiState.update { state ->
                 val performers = result.getOrDefault(emptyList()).sortedBy { it.name.lowercase() }
                 state.copy(
@@ -227,6 +264,7 @@ internal class AllItemsTabController(
 
     fun cancel() {
         allItemsGeneration += 1
+        taxonomyGeneration += 1
         allItemsLoadJob?.cancel()
         allItemsLoadJob = null
         allItemsRequestInFlight = false
@@ -379,10 +417,16 @@ internal class AllItemsTabController(
         loadAllItems(reset = true)
     }
 
+    /**
+     * `Surprise me` draws with the filters the viewer is looking at. Once the Random tab is open those
+     * are the random sample's own filters: the tabs filter the same catalogue separately, so drawing
+     * with the All tab's filters could play a film the visible sample excludes.
+     */
     fun onSurpriseMeClicked() {
-        if (uiState.value.allState.hiddenOnly) return
         scope.launch {
-            val filters = uiState.value.allState
+            val state = uiState.value
+            val filters = if (state.selectedTab == LibraryTab.RANDOM) state.randomState else state.allState
+            if (filters.hiddenOnly) return@launch
             val generation = allItemsGeneration
             val (minDuration, maxDuration) = filters.durationFilter.serverWindow()
             val item = libraryRepository.getRandomItemFiltered(

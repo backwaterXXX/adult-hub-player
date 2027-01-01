@@ -70,7 +70,7 @@ class RandomTabRemoteTest {
     private var retries = 0
     private var sortRequests = 0
 
-    private fun showRandomTab(state: AllItemsTabState) {
+    private fun showRandomTab(state: AllItemsTabState, random: Boolean = true) {
         composeRule.setContent {
             AdultHubTvTheme {
                 // The emulator window is a phone while the tab is a television: laid out at the phone
@@ -92,7 +92,7 @@ class RandomTabRemoteTest {
                     AllItemsTab(
                         state = state,
                         modifier = Modifier.weight(1f),
-                        isRandom = true,
+                        isRandom = random,
                         onMovieClick = {},
                         onLoadMore = { moreRequests += 1 },
                         onRetry = { retries += 1 },
@@ -148,18 +148,32 @@ class RandomTabRemoteTest {
     }
 
     @Test
-    fun theRandomTabGivesTheRemoteShuffleAndSurpriseAndNoSortControl() {
+    fun theRandomTabGivesTheRemoteOneConsciousRefreshAndNoSortControl() {
         showRandomTab(sample(items = 6))
 
         select(shuffleLabel)
-        select(surpriseLabel)
 
         assertEquals(1, shuffles)
-        assertEquals(1, surprises)
+        // The sample already is the surprise, so the tab keeps exactly one conscious-refresh control.
+        // A second `Surprise me` here would be a second draw path with its own seed handling.
+        composeRule.onNodeWithText(surpriseLabel).assertDoesNotExist()
+        assertEquals(0, surprises)
         // The order is random by definition, so neither the sort button nor its direction may show.
         composeRule.onNodeWithText("Sort:", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText(strings.getString(R.string.library_sort_order_desc)).assertDoesNotExist()
         assertEquals(0, sortRequests)
+    }
+
+    @Test
+    fun theSurpriseControlBelongsToTheOtherTabAndStaysReachableThere() {
+        showRandomTab(sample(items = 6), random = false)
+
+        select(surpriseLabel)
+
+        // The Random tab has no `Surprise me`, and the tab it does belong to keeps it: the two
+        // affordances are separate entry points, each wired to the filters of the tab showing it.
+        assertEquals(1, surprises)
+        assertEquals(0, shuffles)
     }
 
     @Test

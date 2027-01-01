@@ -619,7 +619,8 @@ class RandomTabControllerTest {
                 Result.failure(IllegalStateException("transient"))
             }
         }
-        controller().loadRandom(reset = true)
+        val controller = controller()
+        controller.loadRandom(reset = true)
         advanceUntilIdle()
 
         val randomState = state.value.randomState
@@ -641,13 +642,17 @@ class RandomTabControllerTest {
                 )
             )
         }
-        controller().loadRandom(reset = false)
+        controller.loadRandom(reset = false)
         advanceUntilIdle()
 
         val resumed = state.value.randomState
         assertEquals(null, resumed.errorMessage)
         assertEquals(60, resumed.items.size)
         assertTrue(resumed.hasMore)
+        // The retry continues the walk it was on: a new seed would reorder the offsets and show films
+        // the viewer already saw, so every request of one session stays on the seed it opened with.
+        assertEquals(List(3) { "seed-1" }, repository.requestedSeeds)
+        assertEquals(listOf(0, 40, 40), repository.requestedOffsets)
     }
 
     @Test
@@ -705,6 +710,70 @@ class RandomTabControllerTest {
         controller.loadRandom(reset = true)
         advanceUntilIdle()
         assertEquals("seed-2", repository.requestedSeeds.last())
+    }
+
+    @Test
+    fun `a catalogue edit that lands during the first page keeps that page seed`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + req.limit).map { movie("m-$it") },
+                    totalRecordCount = 500,
+                    startIndex = req.startIndex,
+                    seed = req.seed
+                )
+            )
+        }
+        val controller = controller()
+        // Nothing has run yet: the first page of the walk is still queued when the reload arrives.
+        controller.loadRandom(reset = true)
+        controller.loadRandom(reset = true, keepSeed = true)
+        advanceUntilIdle()
+
+        // The walk is already promised under "seed-1", so the edit has to re-walk that ordering instead
+        // of drawing a second one that would reshuffle the positions the tab just reported.
+        assertEquals(listOf("seed-1"), repository.requestedSeeds)
+        assertEquals(listOf(0), repository.requestedOffsets)
+        assertEquals(RANDOM_PAGE_SIZE, state.value.randomState.items.size)
+    }
+
+    @Test
+    fun `confirming the option that is already active does not draw a new sample`() = runTest(dispatcher) {
+        repository.page = { req ->
+            Result.success(
+                TvItemsPage(
+                    items = (req.startIndex until req.startIndex + req.limit).map { movie("m-$it") },
+                    totalRecordCount = 500,
+                    startIndex = req.startIndex,
+                    seed = req.seed
+                )
+            )
+        }
+        val controller = controller()
+        controller.loadRandom(reset = true)
+        advanceUntilIdle()
+        controller.selectGenre(TvCategory(id = "g-1", name = "Drama"))
+        advanceUntilIdle()
+        val requests = repository.requestedOffsets.size
+        val seed = repository.requestedSeeds.last()
+
+        // Re-selecting what is already chosen is not a filter change: the promised order and the
+        // position in it stay, and pressing the same option may not reshuffle the grid.
+        controller.selectGenre(TvCategory(id = "g-1", name = "Drama"))
+        controller.selectStudio(null)
+        controller.setQuality(state.value.randomState.quality)
+        advanceUntilIdle()
+
+        assertEquals(requests, repository.requestedOffsets.size)
+        assertEquals(seed, repository.requestedSeeds.last())
+        assertEquals(RANDOM_PAGE_SIZE, state.value.randomState.items.size)
+
+        controller.selectGenre(TvCategory(id = "g-2", name = "Comedy"))
+        advanceUntilIdle()
+
+        // A real change still redraws, because the previous order is no longer over this set.
+        assertTrue(repository.requestedOffsets.size > requests)
+        assertNotEquals(seed, repository.requestedSeeds.last())
     }
 
     private data class RecordedRequest(

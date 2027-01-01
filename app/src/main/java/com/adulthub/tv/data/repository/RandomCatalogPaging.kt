@@ -20,12 +20,13 @@ internal const val MAX_RANDOM_DRAW_ATTEMPTS = 3
 internal const val MAX_LEGACY_DRAW_ATTEMPTS = 6
 private val UNSUPPORTED_RANDOM_STATUS_CODES = setOf(404, 405, 501)
 private val REJECTED_PARAMETER_STATUS_CODES = setOf(400, 422)
-private val RANDOM_PARAMETER_WORDS = listOf("sort", "seed", "refresh")
+private val RANDOM_PARAMETER_NAMES = Regex("\\b(sort|seed|refresh)\\b", RegexOption.IGNORE_CASE)
 
 internal data class RandomPageQuery(
     val startIndex: Int,
     val limit: Int,
     val filters: Set<ItemFilter> = emptySet(),
+    val channelId: String? = null,
     val category: String? = null,
     val studio: String? = null,
     val performerId: String? = null,
@@ -93,10 +94,14 @@ internal fun randomRequestUnsupported(error: Throwable): Boolean {
     }
 }
 
-/** A rejected request only means "no random sort" when it names one of the random parameters. */
+/**
+ * A rejected request only means "no random sort" when it names one of the random parameters. The
+ * match is on whole words: `unsorted` or `seeded` in a message about some other field must not
+ * degrade the draw to `sort=latest` and hide a broken filter.
+ */
 private fun bodyNamesRandomParameter(error: HttpException): Boolean {
     val body = runCatching { error.response()?.errorBody()?.string() }.getOrNull() ?: return false
-    return RANDOM_PARAMETER_WORDS.any { word -> body.contains(word, ignoreCase = true) }
+    return RANDOM_PARAMETER_NAMES.containsMatchIn(body)
 }
 
 internal suspend fun requestSeededOrNull(
@@ -112,6 +117,7 @@ private suspend fun seededVideos(api: AdultHubApi, query: RandomPageQuery) = api
     offset = query.startIndex,
     limit = query.limit,
     sort = "random",
+    channelId = query.channelId,
     category = query.category,
     studio = query.studio,
     performerId = query.performerId,
@@ -135,6 +141,7 @@ private suspend fun latestVideos(
     limit = limit.coerceAtLeast(1),
     sort = "latest",
     direction = "desc",
+    channelId = query.channelId,
     category = query.category,
     studio = query.studio,
     performerId = query.performerId,
@@ -165,6 +172,18 @@ internal fun legacyWalkAnchor(seed: String?, total: Int, random: kotlin.random.R
 }
 
 /**
+ * Where page [startIndex] of the legacy walk starts. The anchor comes from the seed and the walk
+ * steps by the offset, so page two continues the cycle page one opened instead of jumping back into
+ * the records page one already covered. A continuation with no seed has no anchor to repeat, so it
+ * stays the plain offset window it always was.
+ */
+internal fun fallbackWalkAnchor(seed: String?, total: Int, startIndex: Int, random: kotlin.random.Random): Int = when {
+    total <= 0 -> 0
+    seed.isNullOrBlank() && startIndex > 0 -> startIndex.coerceAtLeast(0).mod(total)
+    else -> (legacyWalkAnchor(seed, total, random) + startIndex.coerceAtLeast(0)).mod(total)
+}
+
+/**
  * The one-item requests a cyclic `sort=latest` window needs. Offsets are wrapped into the
  * catalogue, so a walk that starts near the end continues at the beginning instead of stopping.
  */
@@ -188,14 +207,16 @@ internal suspend fun fetchFallbackRandomPage(
     random: kotlin.random.Random = kotlin.random.Random.Default
 ): TvItemsPage {
     val total = latestVideos(api, query, offset = 0, limit = 1).totalCount
-    val anchor = if (query.startIndex == 0) {
-        legacyWalkAnchor(query.seed, total, fallbackDrawRandom(query, random))
-    } else {
-        query.startIndex
+    val start = query.startIndex.coerceAtLeast(0)
+    if (total <= 0 || start >= total) {
+        // Nothing is left to walk: the offset ran past the filtered set, so the cycle is over
+        // instead of wrapping around and offering the same films a second time.
+        return TvItemsPage(emptyList(), total, start, fetchedItemCount = 0, seed = query.seed, hasMore = false)
     }
+    val anchor = fallbackWalkAnchor(query.seed, total, start, fallbackDrawRandom(query, random))
     val collected = LinkedHashMap<String, TvItem>()
     var fetched = 0
-    for (window in cyclicWindows(total, anchor, query.limit)) {
+    for (window in cyclicWindows(total, anchor, minOf(query.limit, total - start))) {
         val response = latestVideos(api, query, offset = window.first, limit = window.count())
         fetched += response.items.size
         val records = response.items.map { it.toTvItem(baseUrl) }
@@ -205,10 +226,10 @@ internal suspend fun fetchFallbackRandomPage(
     return TvItemsPage(
         items = ordered,
         totalRecordCount = total,
-        startIndex = query.startIndex,
+        startIndex = start,
         fetchedItemCount = fetched,
         seed = query.seed,
-        hasMore = query.startIndex + fetched < total
+        hasMore = start + fetched < total
     )
 }
 
@@ -338,6 +359,27 @@ private suspend fun walkSeededCatalog(
         }
     }
     return if (legacyPool) null else collected.values.take(target).toList()
+}
+
+/**
+ * One walk, one ordering. A seed that had to take the cyclic `sort=latest` walk keeps taking it on
+ * the offsets after that page, so a session never mixes a legacy window into a `sort=random` walk.
+ * The registry is bounded: a seed only matters while the viewer pages through the sample it opened.
+ */
+internal class RandomWalkPaths(private val capacity: Int = 8) {
+    private val legacy = LinkedHashSet<String>()
+
+    @Synchronized
+    fun isLegacy(seed: String?): Boolean = seed != null && seed in legacy
+
+    @Synchronized
+    fun markLegacy(seed: String?) {
+        if (seed.isNullOrBlank() || capacity <= 0) return
+        legacy.add(seed)
+        while (legacy.size > capacity) {
+            legacy.remove(legacy.first())
+        }
+    }
 }
 
 /**
