@@ -194,4 +194,41 @@ class PlaybackRecoveryWiringTest {
     fun `the diagnostics still count the retries the viewer never saw`() {
         assertTrue(SourceContract.block(managerSource, "fun getTechnicalInfo(").contains("totalRetryCount = recoveryCoordinator.retryCount"))
     }
+
+    /**
+     * What ends the stretch the refund is measured over is a fact about the player, not the budget.
+     *
+     * The coordinator is never told that the picture stopped: it is told when a poll tick arrives and
+     * when the manager stops polling. A rebuffer and a seek both take the player out of the ready and
+     * playing state, so the stretch a stable playback is measured over is only as good as that link -
+     * and the link is wiring, which is what unravels silently.
+     */
+    @Test
+    fun `a rebuffer ends the stretch the refund is measured over`() {
+        val buffered = SourceContract.block(managerSource, "override fun onIsPlayingChanged(isPlaying: Boolean) {")
+        assertTrue(
+            "the branch that reports the player stopped showing pictures also ends the poll",
+            buffered.indexOf("if (isPlaying) {") < buffered.indexOf("stopPositionPolling()")
+        )
+        val stopped = SourceContract.block(managerSource, "private fun stopPositionPolling() {")
+        assertTrue(
+            "and the poll that ends with the picture is the one crediting the stretch",
+            stopped.contains("recoveryCoordinator.stopTrackingPlayback()")
+        )
+        assertEquals(
+            "one owner of the measurement, so no path can stop it without ending the claim",
+            1,
+            SourceContract.occurrences(managerSource, "recoveryCoordinator.stopTrackingPlayback()")
+        )
+        val poll = SourceContract.block(managerSource, "private fun startPositionPolling() {")
+        assertTrue(
+            "only ready and playing picture is credited, so a seek leaves nothing to refund",
+            poll.contains("val watching = _playbackState.value == Player.STATE_READY && _isPlaying.value")
+        )
+        assertTrue(poll.indexOf("recoveryCoordinator.trackPlayback(now, watching)") < poll.indexOf("delay(POSITION_POLL_INTERVAL_MS)"))
+        assertTrue(
+            "a seek moves the position the recovery asks for, and cannot move the clock with it",
+            SourceContract.block(managerSource, "fun seekTo(positionMs: Long) {").contains("recoveryCoordinator.updatePosition(targetPos)")
+        )
+    }
 }

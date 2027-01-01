@@ -89,6 +89,50 @@ class RetryPolicyTest {
         assertEquals(1, budget.attemptCount)
     }
 
+    /**
+     * The cadence the box actually showed: a second of picture, then buffering, then another second.
+     * No failure is thrown between the bursts, so nothing ever calls the budget with one - only the
+     * poll stopping says the picture ended. Added up, those seconds pass the threshold of a stable
+     * playback, and the asks of a film that never held together are handed back without a refund ever
+     * being earned.
+     */
+    @Test
+    fun `a rebuffer between two seconds of picture ends the claim to the refund`() {
+        val budget = RetryBudget(30_000L)
+        budget.registerFailure()
+
+        var now = 0L
+        repeat(40) {
+            // Two polls of ready picture is the second the viewer saw, and then the player buffers.
+            repeat(2) {
+                now += 1_000L
+                budget.track(now, playing = true)
+            }
+            now += 500L
+            budget.stopTracking()
+        }
+
+        assertEquals("a film of one second bursts bought its asks back", 1, budget.attemptCount)
+        assertFalse(budget.canRetry(3))
+    }
+
+    /** A rebuffer ends the stretch the refund is measured over; it does not forgive what was spent. */
+    @Test
+    fun `stopping the measurement keeps the attempts that were spent`() {
+        val budget = RetryBudget(30_000L)
+        repeat(3) { budget.registerFailure() }
+
+        var now = 0L
+        repeat(10) {
+            now += 1_000L
+            budget.track(now, playing = true)
+        }
+        budget.stopTracking()
+
+        assertEquals("a buffering phase is not a new film", 3, budget.attemptCount)
+        assertFalse(budget.canRetry(3))
+    }
+
     @Test
     fun `a seek cannot fake the elapsed time`() {
         val budget = RetryBudget(30_000L)

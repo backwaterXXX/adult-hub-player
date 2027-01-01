@@ -201,7 +201,9 @@ class PlaybackRecoveryBudgetTest {
                 if (coordinator.onPlaybackError(isTransient = true)) accepted += 1
                 advanceTimeBy(5_000L)
                 runCurrent()
-                // The ask succeeded, so the film reaches ready and runs for a dozen seconds of picture.
+                // The ask succeeded, so the film reaches ready. The report described a second of
+                // picture before the next death; a dozen is fed here instead, which is more credit
+                // than the symptom gives and still short of the thirty seconds a refund asks for.
                 coordinator.onStreamReady()
                 repeat(12) {
                     now += 1_000L
@@ -287,5 +289,169 @@ class PlaybackRecoveryBudgetTest {
             PlaybackConnectivitySource.State(online = true, networkEpoch = 2L),
             offline.onLost("wifi-1")
         )
+    }
+
+    /**
+     * The same loop reached without a single failure being thrown.
+     *
+     * On the shipped path a rebuffer does not report anything to the coordinator: the player stops
+     * showing pictures, [PlayerManager] stops the poll that was crediting them, and a moment later the
+     * film is playing again. Forty of those bursts are more wall clock than the threshold of a stable
+     * playback, and none of them a playback the viewer would call stable - so none of them may hand the
+     * three asks back.
+     */
+    @Test
+    fun `a film that only ever holds a second of picture keeps its budget spent`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val connectivity = FakeConnectivitySource(initialOnline = false)
+            val events = RecordedEvents()
+            val coordinator = newCoordinator(dispatcher, connectivity, events) { _, _ -> null }
+            coordinator.onNewMedia(target(positionMs = 2_700_000L, sid = "sid-45min"))
+
+            assertTrue(coordinator.onPlaybackError(isTransient = true))
+            advanceTimeBy(7_000L)
+            runCurrent()
+            assertEquals(3, events.resolveCalls.size)
+            assertTrue(coordinator.isWaitingForNetwork)
+
+            // The shipped cadence: two polls of ready picture, then the break that stops the poll.
+            var now = 0L
+            repeat(40) {
+                repeat(2) {
+                    now += 1_000L
+                    coordinator.trackPlayback(now, watching = true)
+                }
+                now += 500L
+                coordinator.stopTrackingPlayback()
+            }
+
+            assertFalse(
+                "a minute of one second bursts refunded the attempts",
+                coordinator.onPlaybackError(isTransient = true)
+            )
+            advanceTimeBy(600_000L)
+            runCurrent()
+            assertEquals("and no second round of asks followed it", 3, events.resolveCalls.size)
+        }
+    }
+
+    /**
+     * A link that came back in the middle of the automatic run is the return that run is owed.
+     *
+     * The ask that landed on it does hand the film back, and a film that reaches ready for a moment
+     * before it dies again has not closed the run - that moment is the symptom this recovery exists
+     * for. Retiring the epoch of the run on reaching ready arms the wait against a link that already
+     * returned, so the viewer has to drop the connection a second time to be handed the film back.
+     */
+    @Test
+    fun `a link that came back during the automatic asks still hands the spent film back`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val connectivity = FakeConnectivitySource(initialOnline = false)
+            val events = RecordedEvents()
+            var asks = 0
+            val coordinator = newCoordinator(dispatcher, connectivity, events) { _, _ ->
+                asks += 1
+                // The second ask lands on the link that came back, the third is the server still
+                // refusing the film, and the fourth is the recovery this run is owed.
+                if (asks == 2 || asks == 4) "https://resolver.example/ask-$asks.mp4" else null
+            }
+            coordinator.onNewMedia(target(positionMs = 2_700_000L, sid = "sid-45min"))
+
+            assertTrue(coordinator.onPlaybackError(isTransient = true))
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals("the first ask still found the link down", 1, events.resolveCalls.size)
+
+            connectivity.goOnline()
+            advanceTimeBy(2_000L)
+            runCurrent()
+            assertEquals(2, events.resolveCalls.size)
+            assertEquals("the ask made on the returned link handed the film back", 1, events.startedTargets.size)
+
+            // A moment at ready is not a stable playback, so this is still the same run of failures.
+            coordinator.onStreamReady()
+            repeat(11) { coordinator.trackPlayback(it.toLong() * 1_000L, watching = true) }
+
+            assertTrue(coordinator.onPlaybackError(isTransient = true))
+            advanceTimeBy(4_000L)
+            runCurrent()
+            assertEquals(3, events.resolveCalls.size)
+            assertTrue(coordinator.isWaitingForNetwork)
+
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals("the return that already happened is still a return", 4, events.resolveCalls.size)
+            assertEquals(2, events.startedTargets.size)
+            assertEquals("https://resolver.example/ask-4.mp4", events.startedTargets.last().second.streamUrl)
+            assertEquals(2_700_000L, events.startedTargets.last().second.positionMs)
+            assertEquals("sid-45min", events.startedTargets.last().second.headers["X-Playback-Session-Id"])
+            assertFalse(coordinator.isWaitingForNetwork)
+
+            advanceTimeBy(600_000L)
+            runCurrent()
+            assertEquals("and one bounded ask is the whole of it", 4, events.resolveCalls.size)
+        }
+    }
+
+    /**
+     * The play gesture spends the link it is made on.
+     *
+     * A viewer who presses play after the link came back is asking with that link, and a film that dies
+     * again before it ever reached ready has not found a newer outage. Waiting on the epoch the run
+     * started with would hand that same return a second ask, so one flap of a link buys more than the
+     * one recovery the credit is meant for.
+     */
+    @Test
+    fun `a play gesture that already used the returned link does not buy a second ask on it`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val connectivity = FakeConnectivitySource(initialOnline = false)
+            val events = RecordedEvents()
+            var asks = 0
+            val coordinator = newCoordinator(dispatcher, connectivity, events) { _, _ ->
+                asks += 1
+                // The automatic run never gets an address; the gesture does, and the film behind it dies
+                // before the player is ready. A newer link is answered too.
+                if (asks == 4 || asks == 5) "https://resolver.example/ask-$asks.mp4" else null
+            }
+            coordinator.onNewMedia(target(positionMs = 2_700_000L, sid = "sid-gesture"))
+
+            assertTrue(coordinator.onPlaybackError(isTransient = true))
+            advanceTimeBy(7_000L)
+            runCurrent()
+            assertEquals(3, events.resolveCalls.size)
+            assertTrue(coordinator.isWaitingForNetwork)
+
+            // The link returns while the film is paused, and the gesture is what asks on it.
+            coordinator.onPaused()
+            connectivity.goOnline()
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals("a paused film is handed nothing", 3, events.resolveCalls.size)
+
+            assertTrue(coordinator.onResumedWhenIdle())
+            runCurrent()
+            assertEquals("the gesture asked on the link that came back", 4, events.resolveCalls.size)
+            assertEquals(1, events.startedTargets.size)
+
+            // That address dies before the player is ever ready, on the same link.
+            assertFalse(coordinator.onPlaybackError(isTransient = true))
+            assertTrue(coordinator.isWaitingForNetwork)
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals("the return the gesture used owes this run nothing more", 4, events.resolveCalls.size)
+            assertEquals(1, events.startedTargets.size)
+
+            // A link that really is newer still brings the film back.
+            connectivity.goOffline()
+            connectivity.goOnline()
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(5, events.resolveCalls.size)
+            assertEquals(2, events.startedTargets.size)
+            assertEquals("https://resolver.example/ask-5.mp4", events.startedTargets.last().second.streamUrl)
+        }
     }
 }

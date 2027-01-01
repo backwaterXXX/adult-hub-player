@@ -29,12 +29,16 @@ import org.junit.runner.RunWith
  * the only way to see a race between an ask and a link. What a device adds is the other half of the
  * pairing: the coordinator is launched by a player onto the main looper, and an ask that never gets a
  * frame there is a film that never comes back, however sound its budget is on paper. These cases watch
- * the loop run for real - that a film which dies after a second of picture stops being re-asked, that
- * the ask of a film the viewer left is cancelled rather than delivered, and that a link which returns
- * hands the playback back with its position and its session.
+ * the loop run for real - that a film which dies after a second of picture stops being re-asked, that a
+ * film which never holds its picture keeps its budget spent, that the ask of a film the viewer left is
+ * cancelled rather than delivered, and that a link which returns hands the playback back with its
+ * position and its session, whether it came back before the run spent its attempts or while they were
+ * still being made.
  *
- * Nothing here touches the network or a media item: the resolver is a counting function and the link is
- * a value somebody hands in.
+ * What this lane cannot cover is the player itself: no ExoPlayer, no media item and no seek is started
+ * here, since a box in CI has neither a stream to fetch nor an account to fetch it with, and nothing here
+ * touches the network - the resolver is a counting function and the link a value somebody hands in. The
+ * wiring from the player to this coordinator is pinned on the shipped text by PlaybackRecoveryWiringTest.
  */
 @RunWith(AndroidJUnit4::class)
 class PlaybackRecoveryInstrumentedTest {
@@ -98,7 +102,10 @@ class PlaybackRecoveryInstrumentedTest {
         }
     }
 
-    private fun newCoordinator(harness: Harness): PlaybackRecoveryCoordinator = PlaybackRecoveryCoordinator(
+    private fun newCoordinator(
+        harness: Harness,
+        retryDelayMs: Long = 0L
+    ): PlaybackRecoveryCoordinator = PlaybackRecoveryCoordinator(
         scope = scope,
         connectivitySource = harness.connectivity,
         dispatcher = Dispatchers.Main,
@@ -111,7 +118,7 @@ class PlaybackRecoveryInstrumentedTest {
             // figure, and this lane is about a step that gets a frame at all.
             networkSettleDelayMs = 0L
         ),
-        retryDelayProvider = { 0L },
+        retryDelayProvider = { retryDelayMs },
         resolveStreamUrl = harness.resolving,
         isPlaybackIntended = { true },
         listener = harness.listener
@@ -168,6 +175,9 @@ class PlaybackRecoveryInstrumentedTest {
                 awaitUntil("the film was handed back on attempt $accepted") { harness.startedTargets.size >= accepted }
             }
             coordinator.onStreamReady()
+            // The report described a second of picture before the next death; a dozen is fed here
+            // instead, which is more credit than the symptom gives the film and still short of the
+            // thirty seconds a refund asks for.
             repeat(12) {
                 now += 1_000L
                 coordinator.trackPlayback(now, watching = true)
@@ -220,7 +230,7 @@ class PlaybackRecoveryInstrumentedTest {
     }
 
     @Test
-    fun aLinkThatReturnsHandsBackAPPlaybackThatSpentItsAttempts() {
+    fun aLinkThatReturnsHandsBackAPlaybackThatSpentItsAttempts() {
         var carriesInternet = false
         val harness = Harness { _, _ ->
             if (carriesInternet) "https://resolver.example/returned.mp4" else null
@@ -248,7 +258,99 @@ class PlaybackRecoveryInstrumentedTest {
         assertFalse(waitingForNetwork(coordinator))
     }
 
+    /**
+     * The cadence the box showed, on the thread the player reports it on.
+     *
+     * A rebuffer never reaches the coordinator as a failure: the manager stops the poll that was
+     * crediting the picture, and a moment later it starts again. That is the one shape of the symptom
+     * with no exception in it, so it is the shape a budget that only listens for failures can leak.
+     */
+    @Test
+    fun aFilmThatNeverHoldsItsPictureKeepsItsBudgetSpent() {
+        val harness = Harness { _, _ -> "https://resolver.example/again.mp4" }
+        val coordinator = newCoordinator(harness)
+        coordinator.onNewMedia(targetAt(positionMs = 2_700_000L, sid = "sid-45min"))
+
+        // The three automatic asks, each of them answered.
+        repeat(3) { attempt ->
+            assertTrue("ask ${attempt + 1} was accepted", coordinator.onPlaybackError(isTransient = true))
+            awaitUntil("ask ${attempt + 1} ran") { harness.askedPositions.size >= attempt + 1 }
+            awaitUntil("the film was handed back on ask ${attempt + 1}") { harness.startedTargets.size >= attempt + 1 }
+            coordinator.onStreamReady()
+        }
+        assertEquals(3, harness.askedPositions.size)
+
+        // Forty seconds of picture in one second bursts, with the poll stopping between every two of
+        // them - a minute of wall clock, and not one stretch the viewer would call stable.
+        var now = 0L
+        repeat(40) {
+            repeat(2) {
+                now += 1_000L
+                coordinator.trackPlayback(now, watching = true)
+            }
+            now += 500L
+            coordinator.stopTrackingPlayback()
+        }
+
+        assertFalse(
+            "a minute of one second bursts refunded the attempts",
+            coordinator.onPlaybackError(isTransient = true)
+        )
+        awaitUntil("what is left is the wait for a link") { waitingForNetwork(coordinator) }
+        assertStable("and no second round of asks followed it", quietMs = 900L) { harness.askedPositions.size }
+        assertEquals(3, harness.askedPositions.size)
+    }
+
+    /**
+     * A link that came back in the middle of the run is the return the run is owed.
+     *
+     * The moment at ready between two deaths is the symptom rather than the end of it, so it cannot
+     * retire the epoch the wait arms on - if it did, the viewer of a dying film would have to drop the
+     * connection a second time before the recovery asked again.
+     */
+    @Test
+    fun aLinkThatReturnedDuringTheAsksStillHandsTheSpentFilmBack() {
+        var asks = 0
+        val harness = Harness { _, _ ->
+            asks += 1
+            // The second ask lands on the link that came back, the third is the server still refusing
+            // the film, and the fourth is the recovery this run is owed.
+            if (asks == 2 || asks == 4) "https://resolver.example/ask-$asks.mp4" else null
+        }
+        harness.connectivity.goOffline()
+        // An ask that is still waiting is the only way a test can move the link between two of them.
+        val coordinator = newCoordinator(harness, retryDelayMs = SLOW_RETRY_DELAY_MS)
+        coordinator.onNewMedia(targetAt(positionMs = 2_700_000L, sid = "sid-45min"))
+
+        assertTrue(coordinator.onPlaybackError(isTransient = true))
+        awaitUntil("the first ask was made on the link that was down") { harness.askedPositions.isNotEmpty() }
+
+        harness.connectivity.goOnline()
+        awaitUntil("the ask made after the return handed the film back") { harness.startedTargets.size >= 1 }
+        assertEquals("https://resolver.example/ask-2.mp4", harness.startedTargets.single().streamUrl)
+        assertEquals(2, harness.askedPositions.size)
+
+        // A moment at ready and a second of picture, which is not yet a stable playback.
+        coordinator.onStreamReady()
+        coordinator.trackPlayback(1_000L, watching = true)
+        coordinator.trackPlayback(2_000L, watching = true)
+
+        assertTrue("the run still has an attempt left to spend", coordinator.onPlaybackError(isTransient = true))
+        awaitUntil("the return that already happened is still a return") { harness.startedTargets.size >= 2 }
+        assertStable("one bounded ask is the whole of the wait", quietMs = 1_200L) { harness.askedPositions.size }
+
+        assertEquals("the ask the spent run made and the recovery are all of it", 4, harness.askedPositions.size)
+        val recovered = harness.startedTargets.last()
+        assertEquals("https://resolver.example/ask-4.mp4", recovered.streamUrl)
+        assertEquals(2_700_000L, recovered.positionMs)
+        assertEquals("sid-45min", recovered.headers["X-Playback-Session-Id"])
+        assertFalse("a film that was handed back waits for nothing", waitingForNetwork(coordinator))
+    }
+
     private companion object {
         const val ANSWER_DELAY_MS = 700L
+
+        /** Long enough that the instrument thread can move the link between two asks of one run. */
+        const val SLOW_RETRY_DELAY_MS = 800L
     }
 }

@@ -75,6 +75,10 @@ internal class PlaybackRecoveryCoordinator(
      * a link that came back while the final ask was on its way would be armed away as a return that
      * has happened, and the viewer would have to drop the connection a second time to be handed the
      * film back. Sampling at the failure keeps one bounded ask owed to a link that really came back.
+     *
+     * Reaching ready does not move it: a film that dies between its rebuffers reaches ready over and
+     * over, and only a refund or a new film ends the run. A resume by hand does move it, because that
+     * ask spends the link it is made on.
      */
     private var seriesFailureNetworkEpoch = 0L
     private var lastConsumedRecoveryEpoch = Long.MIN_VALUE
@@ -113,9 +117,6 @@ internal class PlaybackRecoveryCoordinator(
         awaitingNetworkReturn = false
         pausedWithPendingRecovery = false
         lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
-        // A stream that is playing closed the previous run of failures, so the link it runs on is
-        // the one the next return has to be measured against.
-        seriesFailureNetworkEpoch = lastAttemptNetworkEpoch
         listener.onClearRetryStatus()
     }
 
@@ -188,6 +189,9 @@ internal class PlaybackRecoveryCoordinator(
             listener.onRefreshFailed(activeTarget)
             return
         }
+        // The gesture spends the link it is made on, so the wait that follows is for the next one. A
+        // resume that reported instead of asking retires nothing.
+        seriesFailureNetworkEpoch = lastAttemptNetworkEpoch
         refreshAndStart(expectedGeneration, activeTarget, lastAttemptNetworkEpoch)
     }
 

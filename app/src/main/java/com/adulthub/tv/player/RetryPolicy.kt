@@ -6,10 +6,11 @@ import kotlinx.coroutines.CancellationException
  * Tracks the automatic retry budget of a playback.
  *
  * The budget covers consecutive failures. It is given back after the media really
- * played for a while, and the playing that counts is the playing that followed the last
- * failure. Only the wall clock time between two ticks counts, and only while the player is
- * ready and playing: a seek, a pause, a buffering phase or a changed speed cannot shorten
- * the way to a stable playback, and a jump of the position cannot fake it either.
+ * played for a while, and the playing that counts is one uninterrupted stretch that
+ * followed the last failure. Only the wall clock time between two ticks counts, and only
+ * while the player is ready and playing: a seek, a pause, a buffering phase or a
+ * changed speed cannot shorten the way to a stable playback, and a jump of the position
+ * cannot fake it either.
  */
 internal class RetryBudget(
     private val stablePlaybackThresholdMs: Long
@@ -70,13 +71,16 @@ internal class RetryBudget(
     }
 
     /**
-     * Ends the current measurement without touching the used attempts.
+     * Ends the current measurement and the claim to the refund, without touching the used attempts.
      *
-     * Position polling stops while the player is paused or buffering, so the next
-     * tick starts from scratch instead of counting the whole break as playback.
+     * Position polling stops while the player is paused or buffering, so the next tick starts from
+     * scratch instead of counting the whole break as playback. The seconds gathered before the break
+     * go with it: a film that shows a second of picture, buffers, and shows another second never
+     * played stably, and adding its bursts up to the threshold would hand the asks back forever.
+     * This is the loop the bound exists to end, reached here without a single failure in between.
      */
     fun stopTracking() {
-        lastPlayingTickMs = null
+        invalidateStableProgress()
     }
 
     /** Forgets the budget, for example when a new playback starts. */
