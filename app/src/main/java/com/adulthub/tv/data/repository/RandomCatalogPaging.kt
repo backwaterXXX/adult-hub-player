@@ -185,7 +185,8 @@ internal suspend fun collectFallbackPoolPages(
     val lastOffset = (totalCount - RANDOM_POOL_SIZE).coerceAtLeast(0)
     var offset = rng.nextInt(lastOffset + 1)
     var attempts = 0
-    while (collected.size < target && attempts < MAX_RANDOM_FILL_REQUESTS) {
+    var pageHasItems = true
+    while (pageHasItems && offset < totalCount && collected.size < target && attempts < MAX_RANDOM_FILL_REQUESTS) {
         attempts += 1
         val page = api.getVideos(
             offset = offset,
@@ -194,14 +195,12 @@ internal suspend fun collectFallbackPoolPages(
             isFavorite = isFavorite,
             unwatchedOnly = unwatchedOnly
         )
-        val fetched = page.items.size
-        if (fetched == 0) break
+        pageHasItems = page.items.isNotEmpty()
         appendDistinct(
             applyPlayedStateFilter(page.items.map { it.toTvItem(baseUrl) }, filters).shuffled(rng),
             collected
         )
-        offset += fetched
-        if (offset >= totalCount) break
+        offset += page.items.size
     }
 }
 
@@ -245,23 +244,47 @@ internal suspend fun fetchSeededRandomItems(
 ): List<TvItem>? {
     val target = limit.coerceAtLeast(0)
     if (target == 0) return emptyList()
+    return walkSeededCatalog(api, baseUrl, target, filters, seed, refresh)
+}
+
+/**
+ * One `sort=random` walk: keeps the seed the server answered with and advances the offset by
+ * the records it returned, topping up until [target] distinct items are collected. Null asks the
+ * caller for the legacy pool (the server rejected `sort=random`, or its first page came back empty
+ * although the catalogue is not); an empty list is a genuinely empty catalogue.
+ */
+private suspend fun walkSeededCatalog(
+    api: AdultHubApi,
+    baseUrl: String,
+    target: Int,
+    filters: Set<ItemFilter>,
+    seed: String?,
+    refresh: Boolean
+): List<TvItem>? {
     val collected = LinkedHashMap<String, TvItem>()
     var activeSeed = seed?.takeIf { it.isNotBlank() }
     var offset = 0
     var attempts = 0
-    while (collected.size < target && attempts < MAX_RANDOM_FILL_REQUESTS) {
+    var legacyPool = false
+    var finished = false
+    while (!finished && collected.size < target && attempts < MAX_RANDOM_FILL_REQUESTS) {
         val isFirst = attempts == 0
         attempts += 1
-        val query = seededFillQuery(offset, target, filters, activeSeed, isFirst && refresh)
-        val response = requestSeededOrNull(api, query)
-            ?: return if (isFirst) null else collected.values.take(target).toList()
-        if (isFirst && response.items.isEmpty()) {
-            return emptyList().takeIf { response.totalCount <= 0 }
+        val response = requestSeededOrNull(api, seededFillQuery(offset, target, filters, activeSeed, isFirst && refresh))
+        if (response == null) {
+            legacyPool = isFirst
+            finished = true
+        } else if (isFirst && response.items.isEmpty()) {
+            legacyPool = response.totalCount > 0
+            finished = true
+        } else {
+            if (isFirst) {
+                activeSeed = response.seed?.takeIf { it.isNotBlank() } ?: activeSeed
+            }
+            val next = advanceSeededFill(response, baseUrl, filters, offset, collected)
+            finished = next == null
+            offset = next ?: offset
         }
-        if (isFirst) {
-            activeSeed = response.seed?.takeIf { it.isNotBlank() } ?: activeSeed
-        }
-        offset = advanceSeededFill(response, baseUrl, filters, offset, collected) ?: break
     }
-    return collected.values.take(target).toList()
+    return if (legacyPool) null else collected.values.take(target).toList()
 }

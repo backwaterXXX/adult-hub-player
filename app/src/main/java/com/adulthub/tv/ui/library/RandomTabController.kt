@@ -55,7 +55,8 @@ internal class RandomTabController(
 
     fun loadRandom(reset: Boolean, refresh: Boolean = false) {
         val state = uiState.value.randomState
-        if (!reset && (requestInFlight || state.isLoading || state.isLoadingMore || !state.hasMore)) return
+        val busy = requestInFlight || state.isLoading || state.isLoadingMore
+        if (!reset && (busy || !state.hasMore)) return
         val previousSeed = currentSeed
         if (reset) {
             generation += 1
