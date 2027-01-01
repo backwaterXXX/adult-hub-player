@@ -67,6 +67,16 @@ internal class PlaybackRecoveryCoordinator(
     private var pausedWithPendingRecovery = false
     private var armedFailureNetworkEpoch = 0L
     private var lastAttemptNetworkEpoch = 0L
+
+    /**
+     * The link epoch this run of failures started on, which is the return the run is waiting for.
+     *
+     * Every attempt samples the link again, so the epoch of the last one can already be the return:
+     * a link that came back while the final ask was on its way would be armed away as a return that
+     * has happened, and the viewer would have to drop the connection a second time to be handed the
+     * film back. Sampling at the failure keeps one bounded ask owed to a link that really came back.
+     */
+    private var seriesFailureNetworkEpoch = 0L
     private var lastConsumedRecoveryEpoch = Long.MIN_VALUE
 
     val retryCount: Int
@@ -86,6 +96,7 @@ internal class PlaybackRecoveryCoordinator(
         networkRecoveriesUsed = 0
         lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
         armedFailureNetworkEpoch = lastAttemptNetworkEpoch
+        seriesFailureNetworkEpoch = lastAttemptNetworkEpoch
         lastConsumedRecoveryEpoch = Long.MIN_VALUE
         target = newTarget.copy(positionMs = newTarget.positionMs.coerceAtLeast(0L))
     }
@@ -102,6 +113,9 @@ internal class PlaybackRecoveryCoordinator(
         awaitingNetworkReturn = false
         pausedWithPendingRecovery = false
         lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+        // A stream that is playing closed the previous run of failures, so the link it runs on is
+        // the one the next return has to be measured against.
+        seriesFailureNetworkEpoch = lastAttemptNetworkEpoch
         listener.onClearRetryStatus()
     }
 
@@ -193,16 +207,21 @@ internal class PlaybackRecoveryCoordinator(
         val canRecover = isTransient && activeTarget != null && isPlaybackIntended()
         return if (!canRecover) {
             false
-        } else if (retryBudget.canRetry(config.maxAutomaticRetries)) {
-            val attempt = retryBudget.registerFailure()
-            totalRetryCount += 1
-            lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
-            listener.onRetryStatus(attempt, config.maxAutomaticRetries)
-            launchRetryLoop(generation, attempt)
-            true
         } else {
-            armNetworkRecovery(generation, lastAttemptNetworkEpoch)
-            false
+            if (retryBudget.attemptCount == 0) {
+                seriesFailureNetworkEpoch = connectivitySource.state.value.networkEpoch
+            }
+            if (retryBudget.canRetry(config.maxAutomaticRetries)) {
+                val attempt = retryBudget.registerFailure()
+                totalRetryCount += 1
+                lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+                listener.onRetryStatus(attempt, config.maxAutomaticRetries)
+                launchRetryLoop(generation, attempt)
+                true
+            } else {
+                armNetworkRecovery(generation, seriesFailureNetworkEpoch)
+                false
+            }
         }
     }
 
@@ -248,7 +267,7 @@ internal class PlaybackRecoveryCoordinator(
             !retryBudget.canRetry(config.maxAutomaticRetries) -> {
                 listener.onClearRetryStatus()
                 listener.onRefreshFailed(activeTarget)
-                armNetworkRecovery(expectedGeneration, lastAttemptNetworkEpoch, cancelExistingJob = false)
+                armNetworkRecovery(expectedGeneration, seriesFailureNetworkEpoch, cancelExistingJob = false)
                 NO_FURTHER_ATTEMPT
             }
 
