@@ -50,6 +50,7 @@ class LibraryRandomWalkTest {
                 limit = RANDOM_POOL_SIZE,
                 sort = "random",
                 channelId = "-100333",
+                excludeVideoId = "c-current",
                 refresh = true
             )
         } returns CatalogVideoListResponseDto(
@@ -82,21 +83,37 @@ class LibraryRandomWalkTest {
         }
         val channel = (1..40).map { CatalogVideoItemDto(id = "c-$it", title = "Channel film $it") }
         val asked = mutableListOf<Pair<String, Int>>()
+
+        // The two paths differ in their bodies: the draw asks for a fresh ordering, the legacy walk
+        // behind it sends a sort direction and no such flag, so each needs its own matcher.
         coEvery {
             mockApi.getVideos(
                 offset = any(),
                 limit = any(),
-                sort = any(),
+                sort = "random",
+                channelId = "-100222",
+                minDuration = 600,
+                maxDuration = 1200,
+                refresh = true
+            )
+        } coAnswers {
+            asked += "random" to firstArg<Int>()
+            throw rejected
+        }
+        coEvery {
+            mockApi.getVideos(
+                offset = any(),
+                limit = any(),
+                sort = "latest",
+                direction = "desc",
                 channelId = "-100222",
                 minDuration = 600,
                 maxDuration = 1200
             )
         } coAnswers {
-            val offset = args[0] as Int
-            val limit = args[1] as Int
-            val sort = args[2] as String
-            asked += sort to offset
-            if (sort == "random") throw rejected
+            val offset = firstArg<Int>()
+            val limit = secondArg<Int>()
+            asked += "latest" to offset
             CatalogVideoListResponseDto(
                 items = channel.drop(offset).take(limit),
                 totalCount = channel.size,
