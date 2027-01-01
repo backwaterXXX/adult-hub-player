@@ -160,6 +160,35 @@ class RetryPolicyTest {
         assertFalse(budget.canRetry(3))
     }
 
+    /**
+     * The other half of the same loop: a failure the coordinator could not act on, because the budget
+     * was already spent. It buys no attempt, and it must still end the claim that the film is stable -
+     * a dozen seconds of picture between two deaths is not a playback that earned another round.
+     */
+    @Test
+    fun `a failure that bought no attempt still ends the claim to a refund`() {
+        val budget = RetryBudget(30_000L)
+        var now = 0L
+
+        repeat(3) {
+            budget.registerFailure()
+        }
+        assertFalse(budget.canRetry(3))
+
+        repeat(20) {
+            now += 1_000L
+            budget.track(now, playing = true)
+        }
+        budget.registerBlockedFailure()
+        repeat(20) {
+            now += 1_000L
+            budget.track(now, playing = true)
+        }
+
+        assertEquals("a blocked failure refunded the budget", 3, budget.attemptCount)
+        assertFalse(budget.canRetry(3))
+    }
+
     @Test
     fun `the playing that follows the last failure buys the budget back`() {
         val budget = RetryBudget(30_000L)

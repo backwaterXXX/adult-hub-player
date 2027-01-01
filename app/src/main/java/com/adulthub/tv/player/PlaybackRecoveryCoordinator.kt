@@ -219,6 +219,10 @@ internal class PlaybackRecoveryCoordinator(
                 launchRetryLoop(generation, attempt)
                 true
             } else {
+                // Nothing was spent here, and the film still died: the playing before that death may
+                // not be counted towards the refund, or a stream that dies every dozen seconds would
+                // buy another round of asks out of the bursts between its deaths.
+                retryBudget.registerBlockedFailure()
                 armNetworkRecovery(generation, seriesFailureNetworkEpoch)
                 false
             }

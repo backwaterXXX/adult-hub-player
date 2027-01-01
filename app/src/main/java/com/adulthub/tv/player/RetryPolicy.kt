@@ -32,9 +32,25 @@ internal class RetryBudget(
         // before it stops counting. Without this, a film that plays twenty seconds, fails, plays
         // fifteen and fails again pays out the threshold in instalments, and the automatic retries
         // of a stream that never holds together are handed back forever.
+        invalidateStableProgress()
+        return attempts
+    }
+
+    /**
+     * Ends the progress towards the refund without spending an attempt, for a failure that found the
+     * budget already spent.
+     *
+     * The picture before such a failure is no evidence of a stable stream either. Without this, a film
+     * that dies once a dozen seconds tops the threshold up from the bursts between its deaths and is
+     * handed another round of asks, which is the loop the bound exists to end.
+     */
+    fun registerBlockedFailure() {
+        invalidateStableProgress()
+    }
+
+    private fun invalidateStableProgress() {
         stablePlaybackMs = 0L
         lastPlayingTickMs = null
-        return attempts
     }
 
     /**
