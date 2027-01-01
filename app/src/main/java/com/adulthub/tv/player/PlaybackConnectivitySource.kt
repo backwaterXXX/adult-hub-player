@@ -147,9 +147,10 @@ internal class AndroidPlaybackConnectivitySource(
         }
     }
 
+    /** The link the stream runs over, and only when it really carries internet. */
     private fun readInitialNetwork(manager: ConnectivityManager?): Network? {
-        val active = manager?.activeNetwork ?: return null
-        val capabilities = manager.getNetworkCapabilities(active) ?: return null
-        return active.takeIf { capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+        val active = manager?.activeNetwork
+        val capabilities = active?.let { manager.getNetworkCapabilities(it) }
+        return active?.takeIf { capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true }
     }
 }

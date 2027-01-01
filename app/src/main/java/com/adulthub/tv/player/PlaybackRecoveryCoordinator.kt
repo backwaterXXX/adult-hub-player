@@ -6,7 +6,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 internal const val DEFAULT_MAX_AUTOMATIC_RETRIES = 3
@@ -208,34 +207,45 @@ internal class PlaybackRecoveryCoordinator(
         activeJob?.cancel()
         activeJob = scope.launch(dispatcher) {
             var attempt = initialAttempt
-            while (isActive) {
+            while (attempt > 0) {
                 delay(retryDelayProvider(attempt))
-                val activeTarget = target?.takeIf { stillActive(expectedGeneration) } ?: break
-                lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
-                val refreshedUrl = resolveRetryStreamUrl(
-                    provider = resolveStreamUrl,
-                    itemId = activeTarget.itemId,
-                    positionMs = activeTarget.positionMs,
-                    fallbackUrl = activeTarget.streamUrl
-                )
-                if (!stillActive(expectedGeneration)) break
-                if (refreshedUrl != null) {
-                    val updatedTarget = activeTarget.copy(streamUrl = refreshedUrl)
-                    target = updatedTarget
-                    listener.onStartPlayback(updatedTarget)
-                    break
-                }
-                if (!retryBudget.canRetry(config.maxAutomaticRetries)) {
-                    listener.onClearRetryStatus()
-                    listener.onRefreshFailed(activeTarget)
-                    armNetworkRecovery(expectedGeneration, lastAttemptNetworkEpoch, cancelExistingJob = false)
-                    break
-                }
-                attempt = retryBudget.registerFailure()
-                totalRetryCount += 1
-                listener.onRetryStatus(attempt, config.maxAutomaticRetries)
+                attempt = runRetryStep(expectedGeneration, attempt)
             }
         }
+    }
+
+    /**
+     * One ask of the retry loop, and the attempt number to ask again with.
+     *
+     * Zero ends the loop: the playback was started, the playback is gone, or the budget is spent and
+     * what is left is the wait for the network. A loop with a single exit cannot say all three itself.
+     */
+    private suspend fun runRetryStep(expectedGeneration: Long, attempt: Int): Int {
+        val activeTarget = target?.takeIf { stillActive(expectedGeneration) } ?: return 0
+        lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
+        val refreshedUrl = resolveRetryStreamUrl(
+            provider = resolveStreamUrl,
+            itemId = activeTarget.itemId,
+            positionMs = activeTarget.positionMs,
+            fallbackUrl = activeTarget.streamUrl
+        )
+        if (!stillActive(expectedGeneration)) return 0
+        if (refreshedUrl != null) {
+            val updatedTarget = activeTarget.copy(streamUrl = refreshedUrl)
+            target = updatedTarget
+            listener.onStartPlayback(updatedTarget)
+            return 0
+        }
+        if (!retryBudget.canRetry(config.maxAutomaticRetries)) {
+            listener.onClearRetryStatus()
+            listener.onRefreshFailed(activeTarget)
+            armNetworkRecovery(expectedGeneration, lastAttemptNetworkEpoch, cancelExistingJob = false)
+            return 0
+        }
+        val nextAttempt = retryBudget.registerFailure()
+        totalRetryCount += 1
+        listener.onRetryStatus(nextAttempt, config.maxAutomaticRetries)
+        return nextAttempt
     }
 
     private fun armNetworkRecovery(
@@ -254,18 +264,29 @@ internal class PlaybackRecoveryCoordinator(
             activeJob?.cancel()
         }
         activeJob = scope.launch(dispatcher) {
-            while (isActive && stillAwaitingNetwork(expectedGeneration)) {
-                connectivitySource.state.first { isEligibleNetworkReturn(it) }
-                if (!stillAwaitingNetwork(expectedGeneration)) break
-                delay(config.networkSettleDelayMs)
-                if (!stillAwaitingNetwork(expectedGeneration)) break
-                val settledState = connectivitySource.state.value
-                if (isEligibleNetworkReturn(settledState)) {
-                    runPostExhaustionRecoveryAttempt(expectedGeneration, settledState.networkEpoch)
-                    break
-                }
+            var keepWaiting = true
+            while (keepWaiting) {
+                keepWaiting = !awaitSettledNetwork(expectedGeneration)
             }
         }
+    }
+
+    /**
+     * One wait for the link: its return, the settle window, and the attempt it earns.
+     *
+     * True when there is nothing left to wait for - the recovery ran, or this playback stopped being
+     * the one the viewer wants. False sends the loop back to the state, which is what a link that
+     * flapped inside the settle window needs.
+     */
+    private suspend fun awaitSettledNetwork(expectedGeneration: Long): Boolean {
+        connectivitySource.state.first { isEligibleNetworkReturn(it) || !stillAwaitingNetwork(expectedGeneration) }
+        if (!stillAwaitingNetwork(expectedGeneration)) return true
+        delay(config.networkSettleDelayMs)
+        if (!stillAwaitingNetwork(expectedGeneration)) return true
+        val settledState = connectivitySource.state.value
+        if (!isEligibleNetworkReturn(settledState)) return false
+        runPostExhaustionRecoveryAttempt(expectedGeneration, settledState.networkEpoch)
+        return true
     }
 
     private suspend fun runPostExhaustionRecoveryAttempt(expectedGeneration: Long, settledEpoch: Long) {
