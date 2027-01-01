@@ -20,6 +20,7 @@ import com.adulthub.tv.data.repository.LibraryRepository
 import com.adulthub.tv.data.repository.PersonRepository
 import com.adulthub.tv.diagnostics.AppLog as Log
 import com.adulthub.tv.ui.components.userFacingMessage
+import java.util.UUID
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -128,6 +129,13 @@ class HomeViewModel(
     private var activeAccountKey: Pair<String, String>? = null
     private var sawUnauthenticated: Boolean = false
     private var discoverSeed: String? = null
+
+    /**
+     * Seed of the Home random row for this session. The same seed is a promise about the ordering,
+     * so re-entering Home or coming back from a film shows the same picks; a conscious refresh
+     * replaces it with a fresh, independent draw.
+     */
+    private var randomSeed: String? = null
 
     init {
         viewModelScope.launch {
@@ -248,7 +256,6 @@ class HomeViewModel(
         val dEpoch = ++discoverEpoch
         val historyAtStart = watchHistoryEpoch
         val latestAtStart = latestEpoch
-        val randomAtStart = randomEpoch
         val seedForRequest = discoverSeed
         discoverJob = viewModelScope.launch {
             val baseUrl = clientManager.currentServerUrl.orEmpty()
@@ -282,8 +289,7 @@ class HomeViewModel(
                     sections = discover.sections,
                     baseUrl = baseUrl,
                     allowHistoryOverwrite = historyAtStart == watchHistoryEpoch,
-                    allowLatestOverwrite = latestAtStart == latestEpoch,
-                    allowRandomOverwrite = randomAtStart == randomEpoch
+                    allowLatestOverwrite = latestAtStart == latestEpoch
                 )
             }
         }
@@ -293,13 +299,11 @@ class HomeViewModel(
         sections: List<com.adulthub.tv.data.api.CatalogDiscoverSectionDto>,
         baseUrl: String,
         allowHistoryOverwrite: Boolean,
-        allowLatestOverwrite: Boolean,
-        allowRandomOverwrite: Boolean
+        allowLatestOverwrite: Boolean
     ) {
         val extraRows = mutableListOf<HomeCategoryRow>()
         var continueWatching: List<TvItem>? = null
         var recentlyAdded: List<TvItem>? = null
-        var discoverNew: List<TvItem>? = null
         val seenIds = mutableSetOf<String>()
 
         for (sec in sections) {
@@ -310,8 +314,8 @@ class HomeViewModel(
 
                 "recently_added" -> recentlyAdded = mapped
 
-                "discover_new" -> discoverNew = mapped
-
+                // `discover_new` is a heuristic list, not a draw: it gets its own row instead of
+                // replacing the random picks, which would hide the sample and its seed.
                 else -> if (mapped.isNotEmpty()) {
                     extraRows.add(HomeCategoryRow(sec.id, englishDiscoveryTitle(sec.id, sec.kind, sec.title), mapped))
                 }
@@ -323,7 +327,6 @@ class HomeViewModel(
                 state = state,
                 continueWatching = continueWatching.takeIf { allowHistoryOverwrite },
                 recentlyAdded = recentlyAdded.takeIf { allowLatestOverwrite },
-                discoverNew = discoverNew.takeIf { allowRandomOverwrite && !state.randomUnwatchedOnly },
                 extraRows = extraRows
             )
         }
@@ -341,12 +344,11 @@ class HomeViewModel(
         state: HomeUiState,
         continueWatching: List<TvItem>?,
         recentlyAdded: List<TvItem>?,
-        discoverNew: List<TvItem>?,
         extraRows: List<HomeCategoryRow>
     ): HomeUiState {
         val resolvedHistory = continueWatching?.takeIf { it.isNotEmpty() } ?: state.watchHistorySection.items
         val resolvedLatest = recentlyAdded?.takeIf { it.isNotEmpty() } ?: state.latestSection.items
-        val resolvedRandom = discoverNew?.takeIf { it.isNotEmpty() } ?: state.randomSection.items
+        val resolvedRandom = state.randomSection.items
         val primaryIds = (resolvedHistory + resolvedLatest + resolvedRandom).mapTo(mutableSetOf()) { it.id }
         val dedupedExtraRows = extraRows.mapNotNull { row ->
             val filtered = row.items.filter { it.id !in primaryIds }
@@ -357,8 +359,6 @@ class HomeViewModel(
                 ?.let { SectionState(items = it, isLoading = false) } ?: state.watchHistorySection,
             latestSection = recentlyAdded?.takeIf { it.isNotEmpty() }
                 ?.let { SectionState(items = it, isLoading = false) } ?: state.latestSection,
-            randomSection = discoverNew?.takeIf { it.isNotEmpty() }
-                ?.let { SectionState(items = it, isLoading = false) } ?: state.randomSection,
             discoverRows = dedupedExtraRows
         )
     }
@@ -376,6 +376,7 @@ class HomeViewModel(
         performersJob?.cancel()
         categoryRowsJob?.cancel()
         discoverSeed = null
+        randomSeed = null
         _uiState.value = HomeUiState(
             watchHistorySection = SectionState(isLoading = false),
             latestSection = SectionState(isLoading = false),
@@ -463,14 +464,14 @@ class HomeViewModel(
         randomJob?.cancel()
         val epoch = loadEpoch
         val sectionEpoch = ++randomEpoch
+        // An explicit refresh draws a new seed, which is itself a new uniform permutation; keeping
+        // `refresh` off means the seed the row came from stays the one this session can re-read.
+        if (refresh || randomSeed == null) randomSeed = UUID.randomUUID().toString()
+        val seed = randomSeed
         randomJob = viewModelScope.launch {
             _uiState.update { it.copy(randomSection = it.randomSection.copy(isLoading = true, errorMessage = null)) }
             val filters = if (_uiState.value.randomUnwatchedOnly) setOf(ItemFilter.IS_UNPLAYED) else emptySet()
-            val result = if (refresh) {
-                libraryRepository.getRandomItemsWithSeed(limit = 20, filters = filters, refresh = true)
-            } else {
-                libraryRepository.getRandomItems(limit = 20, filters = filters)
-            }
+            val result = libraryRepository.getRandomItemsWithSeed(limit = 20, filters = filters, seed = seed)
             if (epoch != loadEpoch || sectionEpoch != randomEpoch) return@launch
             _uiState.update { state ->
                 result.fold(

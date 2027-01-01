@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 /** How many movies one random sample returns. */
 internal const val RANDOM_PAGE_SIZE = 40
 
-/** Empty samples in a row before the tab stops offering "Load more". */
+/** Empty samples in a row before this batch stops requesting; a later batch may continue the walk. */
 internal const val RANDOM_MAX_EMPTY_SAMPLES = 3
 
 /** Upper bound on sequential refill requests for a single page draw. */
@@ -50,10 +50,9 @@ internal class RandomTabController(
     private var loadJob: Job? = null
     private var generation = 0L
     private var requestInFlight = false
-    private var emptySamples = 0
     private var currentSeed: String? = null
 
-    fun loadRandom(reset: Boolean, refresh: Boolean = false) {
+    fun loadRandom(reset: Boolean, refresh: Boolean = false, keepSeed: Boolean = false) {
         val state = uiState.value.randomState
         val busy = requestInFlight || state.isLoading || state.isLoadingMore
         if (!reset && (busy || !state.hasMore)) return
@@ -62,13 +61,23 @@ internal class RandomTabController(
             generation += 1
             loadJob?.cancel()
             requestInFlight = false
-            emptySamples = 0
             currentSeed = null
         }
         val currentGeneration = generation
-        val requestedSeed = if (reset) nextSeed(previousSeed) else currentSeed ?: nextSeed(null)
+        val requestedSeed = when {
+            // Re-selecting the tab or a catalog edit must not be a new draw: the same seed keeps the
+            // promised order, so the grid returns to the same position instead of reshuffling.
+            reset && keepSeed && previousSeed != null -> previousSeed
+
+            reset -> nextSeed(previousSeed)
+
+            else -> currentSeed ?: nextSeed(null)
+        }
         val startOffset = if (reset) 0 else state.nextStartIndex
         val requestRefresh = reset && refresh
+        // The seed of a walk is known before its first page answers, so a catalogue edit that arrives
+        // while that page is still in flight re-uses it instead of drawing a different ordering.
+        if (reset) currentSeed = requestedSeed
         requestInFlight = true
         loadJob = scope.launch {
             try {
@@ -142,9 +151,9 @@ internal class RandomTabController(
             offset = startOffset,
             seed = requestedSeed,
             totalCount = if (isReset) 0 else state.totalCount,
-            emptyFetches = if (isReset) 0 else emptySamples
+            emptyFetches = 0
         )
-        var failure: Throwable? = null
+        var requestError: Throwable? = null
         while (canFetchMore(currentVisibleCount, targetVisible, cursor)) {
             val isFirst = cursor.attempts == 0
             cursor.attempts += 1
@@ -158,15 +167,17 @@ internal class RandomTabController(
             if (currentGeneration != generation) return null
             val page = pageResult.getOrElse { error ->
                 if (error is CancellationException) throw error
-                if (isFirst) failure = error
+                requestError = error
                 break
             }
             val addedVisible = advanceCursor(cursor, page, knownIds, accumulatedRaw, state, isFirst, isReset)
             currentVisibleCount += addedVisible
         }
-        val initialError = failure
-        return if (initialError != null) {
-            RandomBatchOutcome.Failed(initialError)
+        // A refill that fails half way leaves a short page: the items already fetched stay visible,
+        // the error is reported and the walk stays open so the next attempt continues where it stopped.
+        val failure = requestError
+        return if (failure != null && accumulatedRaw.isEmpty()) {
+            RandomBatchOutcome.Failed(failure)
         } else {
             RandomBatchOutcome.Loaded(
                 rawItems = accumulatedRaw,
@@ -174,13 +185,14 @@ internal class RandomTabController(
                 nextOffset = cursor.offset,
                 hasMore = cursor.hasMore,
                 seed = cursor.seed,
-                emptyFetches = cursor.emptyFetches
+                partialError = failure
             )
         }
     }
 
     private fun canFetchMore(currentVisible: Int, targetVisible: Int, cursor: BatchCursor): Boolean = currentVisible < targetVisible &&
         cursor.hasMore &&
+        cursor.emptyFetches < RANDOM_MAX_EMPTY_SAMPLES &&
         cursor.attempts < RANDOM_MAX_FETCH_ATTEMPTS
 
     private fun advanceCursor(
@@ -208,21 +220,24 @@ internal class RandomTabController(
         ).size
         cursor.emptyFetches = if (addedVisible == 0) cursor.emptyFetches + 1 else 0
         val nextOffset = maxOf(cursor.offset + page.fetchedItemCount, page.nextStartIndex)
-        cursor.hasMore = resolveHasMore(page, nextOffset, cursor.offset, cursor.totalCount, cursor.emptyFetches)
+        cursor.hasMore = resolveHasMore(page, nextOffset, cursor.offset, cursor.totalCount)
         cursor.offset = nextOffset
         return addedVisible
     }
 
+    /**
+     * Whether the server walk itself continues. Locally filtered-away samples are not part of this
+     * verdict: they stop the current batch from requesting more, but as long as records remain the
+     * next "Load more" resumes the same seeded walk at the advanced offset.
+     */
     private fun resolveHasMore(
         page: TvItemsPage,
         nextOffset: Int,
         previousOffset: Int,
-        totalCount: Int,
-        emptyFetches: Int
+        totalCount: Int
     ): Boolean = when {
         page.fetchedItemCount <= 0 -> false
         nextOffset <= previousOffset -> false
-        emptyFetches >= RANDOM_MAX_EMPTY_SAMPLES -> false
         page.hasMore != null -> page.hasMore
         totalCount > 0 -> nextOffset < totalCount
         else -> false
@@ -287,7 +302,6 @@ internal class RandomTabController(
 
             is RandomBatchOutcome.Loaded -> {
                 currentSeed = outcome.seed
-                emptySamples = outcome.emptyFetches
                 uiState.update { current ->
                     val state = current.randomState
                     val filtered = applyAllItemsFilters(
@@ -307,7 +321,7 @@ internal class RandomTabController(
                             isLoading = false,
                             isLoadingMore = false,
                             hasMore = outcome.hasMore,
-                            errorMessage = null
+                            errorMessage = outcome.partialError?.userFacingMessage(context, R.string.library_error_movies)
                         )
                     )
                 }
@@ -338,6 +352,7 @@ internal class RandomTabController(
     }
 
     fun setQuality(tier: QualityTier) {
+        if (uiState.value.randomState.quality == tier) return
         update { it.copy(quality = tier) }
         loadRandom(reset = true)
     }
@@ -353,16 +368,21 @@ internal class RandomTabController(
     }
 
     fun selectGenre(genre: TvCategory?) {
+        // Confirming the option that is already active is not a filter change: the promised walk and
+        // its position stay, instead of the grid being cleared for a fresh draw of the same set.
+        if (uiState.value.randomState.selectedGenre?.id == genre?.id) return
         update { it.copy(selectedGenre = genre) }
         loadRandom(reset = true)
     }
 
     fun selectStudio(studio: TvStudio?) {
+        if (uiState.value.randomState.selectedStudio?.id == studio?.id) return
         update { it.copy(selectedStudio = studio) }
         loadRandom(reset = true)
     }
 
     fun selectPerformer(performer: TvPerson?) {
+        if (uiState.value.randomState.selectedPerformer?.id == performer?.id) return
         update { it.copy(selectedPerformer = performer) }
         loadRandom(reset = true)
     }
@@ -388,7 +408,7 @@ private sealed interface RandomBatchOutcome {
         val nextOffset: Int,
         val hasMore: Boolean,
         val seed: String,
-        val emptyFetches: Int
+        val partialError: Throwable?
     ) : RandomBatchOutcome
 
     data class Failed(val error: Throwable) : RandomBatchOutcome

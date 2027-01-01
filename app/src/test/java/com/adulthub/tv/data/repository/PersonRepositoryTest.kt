@@ -13,6 +13,7 @@ import com.adulthub.tv.data.resolver.ResolverApi
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -167,5 +168,90 @@ class PersonRepositoryTest {
         val items = result.getOrThrow()
         assertEquals(1, items.size)
         assertEquals("video-10", items[0].id)
+    }
+
+    private fun performerRow(index: Int, withPhoto: Boolean = true) = CatalogPerformerRefDto(
+        id = "p-$index",
+        name = "Performer $index",
+        photoUrl = "https://example.com/p-$index.jpg".takeIf { withPhoto },
+        videoCount = 1
+    )
+
+    /** Records every offset the draw asks for, answering from a stable catalogue sorted by name. */
+    private fun fakePerformers(all: List<CatalogPerformerRefDto>): MutableList<Pair<Int, Int>> {
+        val asked = mutableListOf<Pair<Int, Int>>()
+        coEvery { mockApi.getPerformers(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            val offset = firstArg<Int>()
+            val limit = secondArg<Int>()
+            asked += offset to limit
+            CatalogPerformerListResponseDto(
+                items = all.drop(offset).take(limit),
+                totalCount = all.size,
+                offset = offset,
+                limit = limit
+            )
+        }
+        return asked
+    }
+
+    @Test
+    fun `random performers probe the filtered total before drawing`() = runTest {
+        val asked = fakePerformers((1..90).map { performerRow(it) })
+
+        val persons = repository.getRandomPersonsWithPhotos(limit = 20, random = Random(5)).getOrThrow()
+
+        assertEquals(0 to 1, asked.first())
+        assertEquals(20, persons.size)
+        assertEquals(persons.map { it.id }.distinct().size, persons.size)
+        assertTrue(asked.all { (offset, limit) -> offset in 0 until 90 && limit <= MAX_CATALOG_PAGE_SIZE })
+    }
+
+    @Test
+    fun `random performers reach every row of the catalogue instead of the head`() = runTest {
+        val asked = fakePerformers((1..90).map { performerRow(it) })
+        val draws = 900
+        val anchors = mutableListOf<Int>()
+        val drawn = mutableListOf<String>()
+
+        repeat(draws) { index ->
+            val before = asked.size
+            val persons = repository.getRandomPersonsWithPhotos(limit = 1, random = Random(index)).getOrThrow()
+            drawn += persons.first().id
+            // The draw is the probe plus the cycle it opened, and a cycle always starts at its anchor.
+            anchors += asked.drop(before)[1].first
+        }
+
+        // One probe plus a single cycle, only split into two windows when it wraps the end of the list.
+        assertTrue("the draw read ${asked.size} pages for $draws picks, so it walks the catalogue", asked.size <= draws * 3)
+        assertTrue(anchors.all { it in 0 until 90 })
+        assertTrue("only ${anchors.toSet().size} of 90 positions were ever picked", anchors.toSet().size >= 60)
+        assertTrue("the end of the list must be reachable too", anchors.maxOrNull()!! >= 70)
+        assertTrue("the head must not be the default answer", anchors.minOrNull()!! <= 20)
+        val counts = drawn.groupingBy { it }.eachCount()
+        assertTrue("only ${counts.size} of 90 performers were ever drawn", counts.size >= 86)
+        // A uniform draw puts 25 of 90 rows at 27.8% of the hits; reading from the head would be 100%.
+        val head = (1..25).sumOf { counts["p-$it"] ?: 0 }
+        assertTrue("the first 25 rows got $head of $draws draws", head in (draws * 20 / 100)..(draws * 36 / 100))
+    }
+
+    @Test
+    fun `an empty performer catalogue is read once instead of walked`() = runTest {
+        val asked = fakePerformers(emptyList())
+
+        val persons = repository.getRandomPersonsWithPhotos(limit = 20, random = Random(1)).getOrThrow()
+
+        assertEquals(emptyList<String>(), persons.map { it.id })
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun `catalogue rows without artwork still fill the draw`() = runTest {
+        fakePerformers((1..30).map { performerRow(it, withPhoto = false) })
+
+        val persons = repository.getRandomPersonsWithPhotos(limit = 10, random = Random(2)).getOrThrow()
+
+        // Artwork is optional on the server: an empty photo must not collapse the row.
+        assertEquals(10, persons.size)
+        assertTrue(persons.all { it.photoUrl == null })
     }
 }
