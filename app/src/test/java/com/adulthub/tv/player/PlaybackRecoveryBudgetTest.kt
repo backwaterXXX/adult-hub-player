@@ -16,8 +16,9 @@ import org.junit.Test
  * The retries of a playback and the waits for a link are a budget, and a budget is only real if the
  * hand on the remote cannot outspend it. These cases hold the coordinator to that: a play gesture
  * buys one ask and nothing more, the ask carries where the viewer actually stopped and the session it
- * belongs to, a swap of the source retires the wait it was made for, and a film the viewer left
- * stays left even when the link returns inside the window the recovery was already sitting in.
+ * belongs to, a swap of the source retires the wait it was made for, a film that dies after a second
+ * of picture cannot spend the budget of a whole evening, and a film the viewer left stays left even
+ * when the link returns inside the window the recovery was already sitting in.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackRecoveryBudgetTest {
@@ -170,6 +171,102 @@ class PlaybackRecoveryBudgetTest {
             assertEquals("https://resolver.example/next.mp4", started.streamUrl)
             assertEquals(8_000L, started.positionMs)
             assertEquals("sid-next", started.headers["X-Playback-Session-Id"])
+        }
+    }
+
+    /**
+     * The loop the television fell into on a high bitrate film seeked to 45 minutes.
+     *
+     * The stream does not throw a fatal error there: it delivers a second of picture, runs dry, and
+     * throws again. Every one of those bursts is playing time the old budget counted towards its own
+     * refund, so the three automatic asks were handed back before the fourth failure arrived, and the
+     * resolver was asked once per burst for as long as the film kept dying. The bound has to hold
+     * against a stream that dies in instalments, and what the asks do carry - the position and the
+     * session - has to survive them.
+     */
+    @Test
+    fun `a film that dies after a second of picture stops asking once its attempts are spent`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val connectivity = FakeConnectivitySource(initialOnline = true)
+            val events = RecordedEvents()
+            val coordinator = newCoordinator(dispatcher, connectivity, events) { _, _ ->
+                "https://resolver.example/again.mp4"
+            }
+            coordinator.onNewMedia(target(positionMs = 2_700_000L, sid = "sid-45min"))
+
+            var now = 0L
+            var accepted = 0
+            repeat(12) {
+                if (coordinator.onPlaybackError(isTransient = true)) accepted += 1
+                advanceTimeBy(5_000L)
+                runCurrent()
+                // The ask succeeded, so the film reaches ready and runs for a dozen seconds of picture.
+                coordinator.onStreamReady()
+                repeat(12) {
+                    now += 1_000L
+                    coordinator.trackPlayback(now, watching = true)
+                }
+            }
+
+            assertEquals("only the three automatic asks may be spent", 3, accepted)
+            assertEquals(3, events.resolveCalls.size)
+            assertEquals(
+                "every ask carried where the viewer was and the session it belonged to",
+                3,
+                events.startedTargets.count {
+                    it.second.positionMs == 2_700_000L &&
+                        it.second.headers["X-Playback-Session-Id"] == "sid-45min"
+                }
+            )
+
+            // A further failure with nothing spent is only the wait for a link that never left.
+            assertFalse(coordinator.onPlaybackError(isTransient = true))
+            assertTrue(coordinator.isWaitingForNetwork)
+            advanceTimeBy(600_000L)
+            runCurrent()
+            assertEquals("the spent budget stays spent", 3, events.resolveCalls.size)
+        }
+    }
+
+    @Test
+    fun `a link that came back while the last ask was on its way still hands the film back`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val connectivity = FakeConnectivitySource(initialOnline = false)
+            val events = RecordedEvents()
+            var urlSeq = 0
+            val coordinator = newCoordinator(dispatcher, connectivity, events) { _, _ ->
+                urlSeq += 1
+                // Only the ask the recovery makes is answered, so the race is the one being tested.
+                if (urlSeq <= 3) null else "https://resolver.example/returned-$urlSeq.mp4"
+            }
+            coordinator.onNewMedia(target(positionMs = 2_700_000L, sid = "sid-return"))
+
+            assertTrue(coordinator.onPlaybackError(isTransient = true))
+            advanceTimeBy(1_000L)
+            runCurrent()
+            advanceTimeBy(2_000L)
+            runCurrent()
+
+            // The link returns between the second ask and the third, so the third one is made on a
+            // connection that is already up again.
+            connectivity.goOnline()
+            runCurrent()
+            advanceTimeBy(4_000L)
+            runCurrent()
+            assertEquals(3, events.resolveCalls.size)
+            assertTrue(coordinator.isWaitingForNetwork)
+
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(4, events.resolveCalls.size)
+            assertEquals("the return that already happened is still a return", 1, events.startedTargets.size)
+            val recovered = events.startedTargets.single().second
+            assertEquals("https://resolver.example/returned-4.mp4", recovered.streamUrl)
+            assertEquals(2_700_000L, recovered.positionMs)
+            assertEquals("sid-return", recovered.headers["X-Playback-Session-Id"])
+            assertFalse(coordinator.isWaitingForNetwork)
         }
     }
 

@@ -134,6 +134,56 @@ class RetryPolicyTest {
         assertEquals(3, budget.attemptCount)
     }
 
+    /**
+     * The shape of a film that dies shortly after every attempt: playing, then a failure, again and
+     * again. Twenty minutes of those bursts is more wall clock than the threshold, and more playing
+     * than a healthy film needs, yet none of it happened after the last failure - so none of it may
+     * hand the asks back. A budget that a broken stream refills by being broken is not a bound, and
+     * the viewer of that film is left in a loop of a second of picture and a wait instead of ever
+     * being told the playback is spent.
+     */
+    @Test
+    fun `playing that died in a failure does not pay for the next attempt`() {
+        val budget = RetryBudget(30_000L)
+        var now = 0L
+
+        repeat(20) {
+            budget.registerFailure()
+            // Twelve seconds of picture, which is more than a poll apart and so does measure.
+            repeat(12) {
+                now += 1_000L
+                budget.track(now, playing = true)
+            }
+        }
+
+        assertEquals("a dying stream bought back its budget", 20, budget.attemptCount)
+        assertFalse(budget.canRetry(3))
+    }
+
+    @Test
+    fun `the playing that follows the last failure buys the budget back`() {
+        val budget = RetryBudget(30_000L)
+        var now = 0L
+
+        repeat(3) {
+            budget.registerFailure()
+            repeat(12) {
+                now += 1_000L
+                budget.track(now, playing = true)
+            }
+        }
+        assertFalse(budget.canRetry(3))
+
+        // The film held together after the last failure, which is the evidence the refund asks for.
+        repeat(32) {
+            now += 1_000L
+            budget.track(now, playing = true)
+        }
+
+        assertEquals(0, budget.attemptCount)
+        assertTrue(budget.canRetry(3))
+    }
+
     @Test
     fun `the delay grows with the attempt`() {
         assertEquals(1_000L, retryDelayMs(1))
