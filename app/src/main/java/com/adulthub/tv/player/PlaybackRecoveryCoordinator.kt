@@ -13,6 +13,9 @@ internal const val DEFAULT_STABLE_PLAYBACK_MS = 30_000L
 internal const val DEFAULT_MAX_NETWORK_RECOVERIES = 3
 internal const val DEFAULT_NETWORK_SETTLE_DELAY_MS = 1_000L
 
+/** What an ask hands back when the retry loop is done asking. */
+private const val NO_FURTHER_ATTEMPT = 0
+
 /**
  * Coordinates bounded automatic retries and TV post-exhaustion network-return recovery.
  *
@@ -207,7 +210,7 @@ internal class PlaybackRecoveryCoordinator(
         activeJob?.cancel()
         activeJob = scope.launch(dispatcher) {
             var attempt = initialAttempt
-            while (attempt > 0) {
+            while (attempt > NO_FURTHER_ATTEMPT) {
                 delay(retryDelayProvider(attempt))
                 attempt = runRetryStep(expectedGeneration, attempt)
             }
@@ -217,11 +220,12 @@ internal class PlaybackRecoveryCoordinator(
     /**
      * One ask of the retry loop, and the attempt number to ask again with.
      *
-     * Zero ends the loop: the playback was started, the playback is gone, or the budget is spent and
-     * what is left is the wait for the network. A loop with a single exit cannot say all three itself.
+     * NO_FURTHER_ATTEMPT ends the loop: the playback was started, the playback is gone, or the budget
+     * is spent and what is left is the wait for the network. A loop with a single exit cannot say all
+     * three itself, so an ask hands back a number instead of leaving.
      */
     private suspend fun runRetryStep(expectedGeneration: Long, attempt: Int): Int {
-        val activeTarget = target?.takeIf { stillActive(expectedGeneration) } ?: return 0
+        val activeTarget = target?.takeIf { stillActive(expectedGeneration) } ?: return NO_FURTHER_ATTEMPT
         lastAttemptNetworkEpoch = connectivitySource.state.value.networkEpoch
         val refreshedUrl = resolveRetryStreamUrl(
             provider = resolveStreamUrl,
@@ -229,23 +233,31 @@ internal class PlaybackRecoveryCoordinator(
             positionMs = activeTarget.positionMs,
             fallbackUrl = activeTarget.streamUrl
         )
-        if (!stillActive(expectedGeneration)) return 0
-        if (refreshedUrl != null) {
-            val updatedTarget = activeTarget.copy(streamUrl = refreshedUrl)
-            target = updatedTarget
-            listener.onStartPlayback(updatedTarget)
-            return 0
+        // The viewer can leave while the address is being asked for, so the outcome reads the playback
+        // again rather than the target this ask was made for.
+        return when {
+            !stillActive(expectedGeneration) -> NO_FURTHER_ATTEMPT
+            refreshedUrl != null -> {
+                val updatedTarget = activeTarget.copy(streamUrl = refreshedUrl)
+                target = updatedTarget
+                listener.onStartPlayback(updatedTarget)
+                NO_FURTHER_ATTEMPT
+            }
+
+            !retryBudget.canRetry(config.maxAutomaticRetries) -> {
+                listener.onClearRetryStatus()
+                listener.onRefreshFailed(activeTarget)
+                armNetworkRecovery(expectedGeneration, lastAttemptNetworkEpoch, cancelExistingJob = false)
+                NO_FURTHER_ATTEMPT
+            }
+
+            else -> {
+                val nextAttempt = retryBudget.registerFailure()
+                totalRetryCount += 1
+                listener.onRetryStatus(nextAttempt, config.maxAutomaticRetries)
+                nextAttempt
+            }
         }
-        if (!retryBudget.canRetry(config.maxAutomaticRetries)) {
-            listener.onClearRetryStatus()
-            listener.onRefreshFailed(activeTarget)
-            armNetworkRecovery(expectedGeneration, lastAttemptNetworkEpoch, cancelExistingJob = false)
-            return 0
-        }
-        val nextAttempt = retryBudget.registerFailure()
-        totalRetryCount += 1
-        listener.onRetryStatus(nextAttempt, config.maxAutomaticRetries)
-        return nextAttempt
     }
 
     private fun armNetworkRecovery(
@@ -282,11 +294,14 @@ internal class PlaybackRecoveryCoordinator(
         connectivitySource.state.first { isEligibleNetworkReturn(it) || !stillAwaitingNetwork(expectedGeneration) }
         if (!stillAwaitingNetwork(expectedGeneration)) return true
         delay(config.networkSettleDelayMs)
-        if (!stillAwaitingNetwork(expectedGeneration)) return true
+        // A link that flapped inside the window owes this playback nothing yet, and a viewer who left
+        // owes it nothing at all, so only a wait that is still live and a return still unspent run.
         val settledState = connectivitySource.state.value
-        if (!isEligibleNetworkReturn(settledState)) return false
-        runPostExhaustionRecoveryAttempt(expectedGeneration, settledState.networkEpoch)
-        return true
+        val earnsAnAttempt = stillAwaitingNetwork(expectedGeneration) && isEligibleNetworkReturn(settledState)
+        if (earnsAnAttempt) {
+            runPostExhaustionRecoveryAttempt(expectedGeneration, settledState.networkEpoch)
+        }
+        return earnsAnAttempt || !stillAwaitingNetwork(expectedGeneration)
     }
 
     private suspend fun runPostExhaustionRecoveryAttempt(expectedGeneration: Long, settledEpoch: Long) {
