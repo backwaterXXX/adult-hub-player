@@ -265,10 +265,10 @@ class RandomTabControllerTest {
         }
         val controller = controller()
         controller.loadRandom(reset = true)
-        testDispatcher.scheduler.runCurrent()
+        dispatcher.scheduler.runCurrent()
 
         controller.shuffle()
-        testDispatcher.scheduler.runCurrent()
+        dispatcher.scheduler.runCurrent()
 
         // Newer shuffle finishes first.
         secondResponse.complete(
@@ -341,10 +341,10 @@ class RandomTabControllerTest {
         advanceUntilIdle()
 
         controller.loadRandom(reset = false)
-        testDispatcher.scheduler.runCurrent()
+        dispatcher.scheduler.runCurrent()
 
         controller.shuffle()
-        testDispatcher.scheduler.runCurrent()
+        dispatcher.scheduler.runCurrent()
 
         shufflePage1.complete(
             Result.success(
@@ -406,7 +406,7 @@ class RandomTabControllerTest {
         repository.page = { withContext(NonCancellable) { pending.await() } }
         val controller = controller()
         controller.loadRandom(reset = true)
-        testDispatcher.scheduler.runCurrent()
+        dispatcher.scheduler.runCurrent()
 
         controller.cancel()
         pending.complete(
